@@ -1,4 +1,4 @@
-"""Compare synthetic directory observations independently of identity selection."""
+"""Compare directory observations without inferring removals from missing data."""
 from collections import Counter
 from contextlib import closing
 import json
@@ -12,15 +12,25 @@ def compare_directory(path, before, after):
             raise ValueError('unknown revision')
         objects = {r[0]: dict(zip(('fixture_id','name','type','sid','dn','evidence_id'),r[1:])) for r in db.execute('SELECT object_id,fixture_id,name,type,sid,dn,evidence_id FROM ad_objects WHERE dir_id=?',(revision,))}
         edges = {(r[0],r[1],r[2]):r[3] for r in db.execute('SELECT source_id,target_id,kind,evidence_id FROM relationships WHERE dir_id=?',(revision,))}
-        scope = tuple(dn.casefold() for dn in json.loads(row[3])['scope']) if row[1] == 'ldaps_base' else None
-        return (*row[:3], scope), objects, edges
+        data = json.loads(row[3]) if row[1] == 'ldaps_base' else {}
+        scope = sorted(dn.casefold() for dn in data.get('scope', []))
+        domain = row[0]
+        if row[1] == 'ldaps_base' and not data.get('domain_guid'):
+            domain = 'unverified:' + revision
+        return (domain, row[1], row[2], scope, data.get('identity_guid')), objects, edges
     with closing(connect(path)) as db:
         db.execute('BEGIN')
         a,x,e = load(db,before)
         b,y,f = load(db,after)
-    comparable = a[:2] == b[:2] and a[3] == b[3]
+    same_domain = a[:2] == b[:2]
+    visibility = same_domain and a[3:] != b[3:]
+    comparable = same_domain and not visibility
     # Coverage is a fixture assertion, not independently verified collection scope.
     def status(old,new,changed=False):
+        if visibility:
+            if old and new:
+                return 'VALUES_DIFFER' if changed else 'UNCHANGED'
+            return 'ONLY_IN_SECOND' if new else 'ONLY_IN_FIRST'
         if not comparable: return 'NOT_COMPARABLE'
         if old and new: return 'MODIFIED' if changed else 'UNCHANGED'
         if new: return 'NEWLY_OBSERVED'
@@ -33,4 +43,9 @@ def compare_directory(path, before, after):
     relationships=[]
     for key in sorted(e.keys() | f.keys()):
         relationships.append(dict(source=key[0],target=key[1],kind=key[2],status=status(e.get(key),f.get(key)),before_evidence=e.get(key),after_evidence=f.get(key)))
-    return dict(engine='directory-diff-v1',before=before,after=after,coverage={'before':a[2],'after':b[2]},comparable=comparable,objects=objects,relationships=relationships,summary={'objects':dict(Counter(r['status'] for r in objects)),'relationships':dict(Counter(r['status'] for r in relationships))},semantics='observed objects and membership; absence does not establish removal')
+    return dict(engine='directory-diff-v1', before=before, after=after,
+                coverage={'before': a[2], 'after': b[2]}, comparable=comparable,
+                visibility_only=visibility, objects=objects, relationships=relationships,
+                summary={'objects': dict(Counter(r['status'] for r in objects)),
+                         'relationships': dict(Counter(r['status'] for r in relationships))},
+                semantics='observed objects and membership; absence does not establish removal')

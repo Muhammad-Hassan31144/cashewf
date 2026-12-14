@@ -52,3 +52,10 @@ pre { white-space: pre-wrap; }
   main { padding: 12px; }
   th, td { padding: 4px; }
 }
+main > * + * { margin-top: 16px; }
+.selectors { display: grid; grid-template-columns: 1fr 1fr 2fr; }
+.actions label, select { min-width: 0; }
+summary { cursor: pointer; color: var(--accent); }
+small { display: block; color: var(--secondary); }
+.panel p, .panel li { overflow-wrap: anywhere; }
+@media (max-width: 900px) { .selectors { grid-template-columns: 1fr; } }

@@ -1,12 +1,12 @@
 """Read-only membership review of synthetic directory revisions."""
 from collections import deque
-from contextlib import closing
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connection
 
 
 def review(path, revision, identity):
-    with closing(connect(path)) as db:
-        db.execute('BEGIN')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
         row = db.execute('SELECT coverage FROM collection_context WHERE dir_id=?', (revision,)).fetchone()
         if row is None:
             raise ValueError('unknown revision')

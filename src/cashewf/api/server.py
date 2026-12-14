@@ -7,7 +7,9 @@ import mimetypes
 from pathlib import Path
 import re
 import secrets
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
+import webbrowser
 
 from cashewf.application import discovery
 from cashewf.storage.workspace import connect
@@ -27,6 +29,8 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         raise ValueError('repeated query parameter')
     allowed = {
         '/api/runs': (), '/api/collections': (),
+        '/api/objects': ('revision', 'offset', 'limit'),
+        '/api/observations': ('before', 'after', 'offset', 'limit'),
         '/api/identities': ('run',), '/api/findings': ('run', 'origin', 'offset', 'limit', 'status'),
         '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit'),
         '/api/compare': ('before', 'after', 'offset', 'limit'),
@@ -41,6 +45,16 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
             return {'items': discovery.list_runs(workspace)}
         case '/api/collections':
             return {'items': discovery.collections(workspace)}
+        case '/api/objects':
+            return discovery.objects(
+                workspace, _id(params.get('revision', '')), int(params.get('offset', 0)),
+                int(params.get('limit', discovery.LIMIT)),
+            )
+        case '/api/observations':
+            return discovery.observations(
+                workspace, _id(params.get('before', '')), _id(params.get('after', '')),
+                int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT)),
+            )
         case '/api/identities':
             return {'items': discovery.identities(workspace, _id(params.get('run', '')))}
         case '/api/findings':
@@ -150,8 +164,18 @@ def create_server(
     return server, token
 
 
-def serve(workspace: str | Path, port: int = 0) -> None:
+def _open(url: str) -> None:
+    try:
+        webbrowser.open(url)
+    except (webbrowser.Error, OSError):
+        pass  # The terminal also displays the local URL for headless hosts.
+
+
+def serve(workspace: str | Path, port: int = 0, *, open_browser: bool = False) -> None:
     server, token = create_server(workspace, port)
     with server:
-        print(f'http://127.0.0.1:{server.server_port}/#session={token}', flush=True)
+        url = f'http://127.0.0.1:{server.server_port}/#session={token}'
+        print(url, flush=True)
+        if open_browser:
+            Thread(target=_open, args=(url,), daemon=True).start()
         server.serve_forever()

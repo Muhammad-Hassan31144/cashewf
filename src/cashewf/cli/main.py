@@ -6,7 +6,8 @@ from importlib.resources import files
 from pathlib import Path
 from cashewf.auth.login import AuthenticationError, login
 from cashewf.application import discovery
-from cashewf.collection.ldap import CollectionError, collect
+from cashewf.collection.ldap import CollectionError, collect, read_observations
+from cashewf.api.server import serve
 import json
 import sys
 import sqlite3
@@ -38,14 +39,68 @@ def _password() -> str:
         raise CashewfError(ErrorCode.INPUT) from None
 
 
+def _trust_evidence(path):
+    with Path(path).open('rb') as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('oversized trust evidence')
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != {'domain_guid', 'trusts'}:
+        raise ValueError('invalid trust evidence')
+    workspace.validate_trusts(data['trusts'])
+    return data
+
+
+def _dashboard(args) -> int:
+    if not files('cashewf.api').joinpath('ui/index.html').is_file():
+        print('CSH-UI-001: Dashboard unavailable. Run npm ci --prefix web and npm run build --prefix web '
+              'before installing Cashewf.', file=sys.stderr)
+        return 1
+    path = Path(args.workspace)
+    if path.exists():
+        with closing(workspace.connect(path)):
+            pass
+    data = None
+    if args.scan_domain:
+        try:
+            evidence = _trust_evidence(args.trust_evidence) if args.trust_evidence else None
+            data = read_observations(
+                args.scan_dc or args.scan_domain, args.scan_domain, args.scan_user,
+                _password(), args.scan_dns, account_scan=True,
+            )
+        except ValueError:
+            print('CSH-INPUT-001: Check the domain, account, controller, object DNs and trust file.',
+                  file=sys.stderr)
+            return 2
+        if evidence:
+            if evidence['domain_guid'] != data['domain_guid']:
+                print('CSH-INPUT-001: Trust evidence belongs to a different domain. Scan discarded.', file=sys.stderr)
+                return 2
+            data['trusts'] = evidence['trusts']
+    if not path.exists():
+        workspace.init(path)
+    if data:
+        discovery.save_scan(path, data)
+        print(f"Saved {len(data['objects'])} observed objects. Coverage is partial.")
+    serve(path, open_browser=True)
+    return 0
+
+
 def main(argv=None) -> int:
     debug = False
     try:
-        parser = Parser(prog="cashewf")
+        parser = Parser(prog="cashewf", allow_abbrev=False,
+                        description="Open the local dashboard. Supply -d and -u for an authorized read-only scan.")
         parser.add_argument("--version", action="version", version=__version__)
         parser.add_argument("--debug", action="store_true")
-        parser.add_argument("--workspace", default="workspace.sqlite3")
-        sub = parser.add_subparsers(dest="command", required=True)
+        parser.add_argument("--workspace", help="Override the managed SQLite database")
+        parser.add_argument("-d", "--domain", dest="scan_domain", metavar="DOMAIN")
+        parser.add_argument("-u", "--user", dest="scan_user", metavar="USER")
+        parser.add_argument("--dc", dest="scan_dc", metavar="HOST", help="LDAPS hostname (defaults to DOMAIN)")
+        parser.add_argument("--object-dn", dest="scan_dns", action="append", default=[], metavar="DN",
+                            help="Additional authorized object, repeat up to 19 times")
+        parser.add_argument("--trust-evidence", metavar="FILE", help="Attach supplied trust records to this scan")
+        sub = parser.add_subparsers(dest="command")
         check = sub.add_parser("doctor")
         check.add_argument("--json", action="store_true")
         sub.add_parser("init")
@@ -130,6 +185,14 @@ def main(argv=None) -> int:
         retrieve.add_argument("id")
         args = parser.parse_args(argv)
         debug = args.debug
+        if (any(value is not None for value in (args.scan_domain, args.scan_user, args.scan_dc,
+                                                args.trust_evidence)) or args.scan_dns):
+            if args.command or not args.scan_domain or not args.scan_user:
+                raise CashewfError(ErrorCode.INPUT)
+        if args.command not in ("login", "doctor") and args.workspace is None:
+            args.workspace = workspace.managed_path()
+        if args.command is None:
+            return _dashboard(args)
         if args.command == "login":
             result = login(args.dc, args.username, _password())
             print(json.dumps(asdict(result), sort_keys=True))
@@ -171,7 +234,6 @@ def main(argv=None) -> int:
             elif args.command == "export":
                 print(json.dumps(discovery.export_run(args.workspace, args.run), sort_keys=True))
             elif args.command == "serve":
-                from cashewf.api.server import serve
                 if not 0 <= args.port <= 65535:
                     raise CashewfError(ErrorCode.INPUT)
                 serve(args.workspace, args.port)

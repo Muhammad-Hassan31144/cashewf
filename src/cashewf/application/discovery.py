@@ -6,8 +6,9 @@ from pathlib import Path
 import uuid
 
 from cashewf.diff.membership import compare
+from cashewf.diff.directory import compare_directory
 from cashewf.identities import history
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connect, connection, insert_revision, validate_live
 
 PathLike = str | Path
 DEFAULT_RULESET = 'offline-v1'
@@ -68,7 +69,7 @@ def _permission_findings(
 ) -> list[dict]:
     origins = {result['identity']: result['coverage'] for result in results}
     critical = set(critical_assets)
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         rows = db.execute(
             "SELECT e.id,e.excerpt,d.domain_id FROM evidence_records e "
             "JOIN directory_revisions d ON d.id=e.dir_id WHERE e.dir_id=? "
@@ -102,7 +103,17 @@ def _permission_findings(
     return findings
 
 
-def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET) -> str:
+def save_scan(path: PathLike, data: dict) -> str:
+    """Publish an observation, its collecting identity and analysis together."""
+    payload = validate_live(data)
+    with connection(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base')
+        selection = history.register(db, revision, [data['identity_guid']])
+        return analyze(db, selection, trigger='scan')
+
+
+def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET, *, trigger='manual') -> str:
     rule = _rule(path, rule_id)
     identity_set = history.load(path, 'set', selection)
     revision = identity_set['revision']
@@ -111,7 +122,7 @@ def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET) -> s
     findings.extend(_permission_findings(path, revision, run['results'], rule['critical_asset_ids']))
     payload = {
         'schema_version': 1, 'dir_id': revision, 'identity_id': selection,
-        'ruleset_id': rule_id, 'trigger': 'manual',
+        'ruleset_id': rule_id, 'trigger': trigger,
         'findings': sorted(findings, key=lambda finding: finding['fingerprint']),
     }
     return history.save_once(path, 'analysis', [revision, selection, rule_id], payload, membership=run)
@@ -188,17 +199,47 @@ def collections(path: PathLike) -> list[dict]:
     with closing(connect(path)) as db:
         rows = db.execute(
             'SELECT d.id,d.domain_id,d.source,c.coverage,d.payload FROM directory_revisions d '
-            'JOIN collection_context c ON d.id=c.dir_id ORDER BY d.id'
+            'JOIN collection_context c ON d.id=c.dir_id ORDER BY d.rowid DESC'
         ).fetchall()
     collections = []
     for key, domain, source, coverage, payload in rows:
         metadata = json.loads(payload) if source == 'ldaps_base' else {}
+        identity = metadata.get('identity_guid')
+        domain_key = 'synthetic:' + domain if source == 'synthetic_fixture' else metadata.get(
+            'domain_guid', 'unverified:' + key
+        )
+        name = next((obj['name'] for obj in metadata.get('objects', []) if obj['id'] == identity), None)
         collections.append(dict(
-            id=key, domain_id=domain, source=source, coverage=coverage, scope=metadata.get('scope'),
+            id=key, domain_id=metadata.get('domain', domain), domain_key=domain_key,
+            identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
+            trusts=metadata.get('trusts', []), source=source, coverage=coverage, scope=metadata.get('scope'),
             started_at=metadata.get('started_at'), ended_at=metadata.get('ended_at'),
             not_observed=metadata.get('not_observed'),
         ))
     return collections
+
+
+def objects(path: PathLike, revision: str, offset: int, limit: int) -> dict:
+    if not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= LIMIT:
+        raise ValueError('invalid page')
+    with closing(connect(path)) as db:
+        if not db.execute('SELECT 1 FROM directory_revisions WHERE id=?', (revision,)).fetchone():
+            raise ValueError('unknown observation')
+        total = db.execute('SELECT count(*) FROM ad_objects WHERE dir_id=?', (revision,)).fetchone()[0]
+        rows = db.execute(
+            'SELECT object_id,name,type,dn FROM ad_objects WHERE dir_id=? '
+            'ORDER BY name COLLATE NOCASE,object_id LIMIT ? OFFSET ?', (revision, limit, offset)
+        )
+        items = [dict(id=key, name=name, type=kind, dn=dn) for key, name, kind, dn in rows]
+    return dict(items=items, total=total, offset=offset, limit=limit)
+
+
+def observations(path: PathLike, before: str, after: str, offset: int, limit: int) -> dict:
+    diff = compare_directory(path, before, after)
+    if not diff['comparable'] and not diff['visibility_only']:
+        raise ValueError('different or unverified domains')
+    page = _page(diff['objects'], offset, limit)
+    return {**page, 'visibility_only': diff['visibility_only']}
 
 
 def _objects(path: PathLike, revision: str) -> dict:
@@ -252,8 +293,11 @@ def difference(path: PathLike, before: str, after: str) -> dict:
                 domain, source, payload = db.execute(
                     'SELECT domain_id,source,payload FROM directory_revisions WHERE id=?', (item['dir_id'],)
                 ).fetchone()
-                scope = json.loads(payload).get('scope', [])
-                scopes.append((domain, source, sorted(dn.casefold() for dn in scope)))
+                data = json.loads(payload)
+                if source == 'ldaps_base' and not data.get('domain_guid'):
+                    domain = 'unverified:' + item['dir_id']
+                scopes.append((domain, source, data.get('identity_guid'),
+                               sorted(dn.casefold() for dn in data.get('scope', []))))
         if scopes[0] != scopes[1]:
             return {'status': 'not_comparable', 'changed_dimensions': changed,
                     'reason': 'Directory domain, observation source, or selected scope differs.', 'changes': []}

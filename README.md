@@ -9,7 +9,7 @@ Cashewf (pronounced Kashif, Arabic: كاشف, discoverer) is a Linux-native, rea
 > [!WARNING]
 > **Authorized use only.** Run live checks only in a lab you own or with explicit permission from the system owner. Confirm the permitted domain, controller, accounts, objects and testing window before connecting. On Hack The Box or another training platform, stay within your assigned lab and its rules. Having credentials or network access alone does not grant permission. Stop if the scope is unclear. You are responsible for following applicable laws and the terms of your authorization.
 
-**Offline preview.** Try the [worked examples](#examples) with the bundled synthetic data. The experimental AD collector reads metadata for explicitly selected objects. Live membership and permission collection and real-domain validation are pending. An empty findings list for a live revision leaves the account's access unknown.
+**Development preview.** Open the dashboard with `cashewf`. Run `cashewf demo` first to try it with synthetic data. The experimental AD workflow records account and object metadata. It has yet to be validated against a real domain. Live scans lack membership and permission evidence, so an empty findings list leaves access unknown.
 
 ## Current capabilities
 
@@ -20,25 +20,39 @@ Cashewf (pronounced Kashif, Arabic: كاشف, discoverer) is a Linux-native, rea
 - Authenticate over LDAPS and read explicitly named objects with the optional AD provider.
 - Inspect findings, compare runs and view the observed membership graph in the local Discovery Board.
 
-## Install the development branch on Linux
+## Install on Linux
 
-On Kali or another Linux system, use Git and Python 3.12+ with SQLite, pip and venv support. The following commands clone only the development branch and install Cashewf in a virtual environment.
+On Kali or another Linux system, use Git, Python 3.12+ with SQLite, pip and venv support, Node.js 22 and npm. Node.js is needed only to build the dashboard. The following commands clone `main` and install Cashewf in a virtual environment.
 
 ```bash
-git clone --single-branch --branch feature/authorization-engine https://github.com/Muhammad-Hassan31144/cashewf.git
+git clone --single-branch --branch main https://github.com/Muhammad-Hassan31144/cashewf.git
 cd cashewf
 git branch --show-current
 python3 --version
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e .
+npm ci --prefix web
+npm run build --prefix web
+python -m pip install -e '.[live]'
 cashewf doctor
 cashewf --help
 ```
 
 Check that the help lists `demo`, `run`, `findings`, `serve` and `collect`. Older checkouts have fewer commands. `doctor` checks Linux, Python and SQLite locally. It does not connect to AD.
 
-Start with the [offline examples](#examples) or go to the [authorized AD lab checks](#authorized-ad-lab-checks). The optional dashboard requires Node.js only at build time.
+## Open the dashboard
+
+Run `cashewf` to open the local Discovery Board. It creates one database at `$XDG_DATA_HOME/cashewf/workspace.sqlite3` or `~/.local/share/cashewf/workspace.sqlite3`. To open a previous database in place, use `cashewf --workspace ./workspace.sqlite3`. Existing files stay where they are. Back up old databases before opening them because schema versions 1 and 2 migrate automatically.
+
+For an **authorized** scan, use the form `cashewf -d DOMAIN -u USER`. For example, in a lab named `lab.test` with an approved account named `reviewer`, run `cashewf -d lab.test -u reviewer`. Cashewf prompts for the password in a terminal and uses the account's UPN, here `reviewer@lab.test`. You can also pass the full UPN with the matching domain suffix. The default LDAPS host is the domain itself. If the controller certificate covers a specific hostname, add `--dc dc.lab.test`. See the [lab prerequisites](#authorized-ad-lab-checks).
+
+The shortcut verifies the domain naming context, reads the domain and signed-in account GUIDs, and records the forest root if reported. It reads only the account and domain metadata by default. Use `--object-dn` for up to 19 additional explicitly authorized objects. Cashewf closes the connection, saves the observations and analysis together, and opens the browser. If the browser cannot start, use the private session URL printed in the terminal. Press Ctrl+C to stop the local server.
+
+- **Objects** shows observed names, types and distinguished names. Expand a name for its identifier.
+- **History** shows scans for the selected domain and collecting account. A new account or domain appears automatically. Matching GUIDs reuse the same selection across scans. Older observations without a domain GUID stay separate.
+- **Compare** lets you select two scans of one domain by time and account. Differences across identities or scopes are labeled as visibility differences. A missing object never establishes deletion.
+- **Relationships** shows recorded forest and trust evidence. Similar DNS names establish no relationship. For pre-existing trust evidence, pass `--trust-evidence FILE` with a JSON object such as `{"domain_guid":"10112233-4455-6677-8899-aabbccddeeff","trusts":[{"target":"other.test","direction":"inbound"}]}`. Use the actual GUID shown under **Scan details**. The file must match the scanned domain. These records are operator-supplied and displayed separately from directory observations. No trusts are enumerated automatically.
+- **Findings** links each result to its evidence. The [offline examples](#examples) include membership and permission findings.
 
 ## Examples
 
@@ -136,21 +150,11 @@ Use `directory-diff` with revision IDs and `diff` with two run IDs of the same k
 
 ### Explore the same results in the Discovery Board
 
-Build the dashboard once with Node 22 and npm. The first install requires access to the package registry.
+After the installation steps above, open the example database with `cashewf --workspace "$DB"`. Choose the first synthetic scan in **History**.
 
-```bash
-npm ci --prefix web
-npm run build --prefix web
-python -m pip install -e .
-cashewf --workspace "$DB" serve
-```
-
-Open the session URL printed in the terminal. The run selector shows the first ten characters of each run ID.
-
-- In **Discovery**, select the original demo run (`$RUN`), filter by **Unknown**, and open the permission finding.
-- In **Compare**, choose `$RUN` as the base and `$REVIEW` as the target to see the ruleset change.
-- In **Graph**, select the demo run and choose Example User. The graph displays up to 100 observed membership edges.
-- In **Collections**, check each revision's source and coverage.
+- In **Findings**, expand **Analysis details** to select the original demo run, filter by **Unknown**, and open the permission finding.
+- In **Compare**, select the two synthetic scans to review object differences. Scans with multiple analyses also offer a comparison of runs.
+- In **Relationships**, choose Example User. The graph displays up to 100 observed membership edges.
 
 The server listens on IPv4 loopback. Keep the printed URL private because it includes the session token. Reopen that URL to reload the board. Press Ctrl+C in the terminal to stop the server.
 
@@ -224,14 +228,14 @@ Read the collection JSON before interpreting the result.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | The saved directory revision ID. Use it with `directory-diff` to compare two reads of the same scope. |
+| `id` | The saved directory revision ID. Use it with `directory-diff` to inspect the observations. |
 | `objects` | The objects returned by AD. Each object's `id` is its GUID. |
 | `not_observed` | Requested distinguished names for which the controller returned no such object. Their directory state remains uncertain. |
 | `coverage` | Always `partial` for this collector, even if every selected object was returned. |
 
 ### Check repeatability and failure handling
 
-- **Stable object.** If a second read is authorized, repeat the same collection while the test object is unchanged. Compare the two revision IDs with `cashewf --workspace "$LAB_DB" directory-diff "$FIRST" "$SECOND"` after assigning the IDs to `FIRST` and `SECOND`. Expect `comparable` to be true and the object status to be `UNCHANGED`. Observation times can differ.
+- **Stable object.** If a second read is authorized, repeat the same collection while the test object is unchanged. Compare the two revision IDs with `cashewf --workspace "$LAB_DB" directory-diff "$FIRST" "$SECOND"` after assigning the IDs to `FIRST` and `SECOND`. The legacy `collect` command lacks a domain GUID, so different observations return `NOT_COMPARABLE`. Use the dashboard shortcut for GUID-based comparisons. Observation times can differ.
 - **Missing lab fixture.** If the lab owner provided an explicitly approved absent test DN, use that fixture in place of the known DN. When AD returns “no such object”, expect an empty `objects` list and the requested DN in `not_observed`. This result is inconclusive about deletion.
 - **Failed request.** If a certificate, scope or bind check fails, stop and compare `snapshots list` with the previous list. It should contain no new revision. To exercise rejected certificates and binds deliberately, use the local [integration tests](#development) with temporary certificates and a synthetic peer.
 

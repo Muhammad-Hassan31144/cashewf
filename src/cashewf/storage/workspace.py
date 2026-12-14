@@ -1,4 +1,4 @@
-"""Local synthetic fixture storage; no network operations."""
+"""Local observation storage and canonical fixture validation."""
 import hashlib
 import json
 import os
@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 DDL = '''CREATE TABLE directory_revisions (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TRIGGER immutable_update BEFORE UPDATE ON directory_revisions BEGIN SELECT RAISE(ABORT, 'immutable'); END;
@@ -26,6 +26,16 @@ def init(path):
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+
+def managed_path() -> Path:
+    root = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    if not root.is_absolute():
+        root = Path.home() / '.local' / 'share'
+    directory = root / 'cashewf'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory / 'workspace.sqlite3'
+
 
 def _normalize(db, key, payload):
     data = json.loads(payload)
@@ -105,6 +115,17 @@ def connect(path):
         db.close()
         raise
 
+
+@contextmanager
+def connection(path):
+    """Use the caller's transaction when publishing a complete scan."""
+    if isinstance(path, sqlite3.Connection):
+        yield path
+    else:
+        with closing(connect(path)) as db, db:
+            yield db
+
+
 def validate(data):
     if type(data) is not dict or type(data.get('schema_version')) is not int or data['schema_version'] not in (1, 2, 3):
         raise ValueError('invalid fixture')
@@ -154,25 +175,45 @@ def import_payload(path, payload):
 
 
 def store_revision(path, payload, domain, source):
+    with closing(connect(path)) as db, db:
+        return insert_revision(db, payload, domain, source)
+
+
+def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: str) -> str:
     if source == 'ldaps_base':
         data = json.loads(payload)
-        if validate_live(data) != payload or data['domain'] != domain:
+        if validate_live(data) != payload or data.get('domain_guid', data['domain']) != domain:
             raise ValueError('invalid canonical live revision')
     elif source != 'synthetic_fixture':
         raise ValueError('unknown revision source')
     key = hashlib.sha256(payload.encode()).hexdigest()
-    with closing(connect(path)) as db, db:
-        cursor = db.execute('INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,payload,domain,source))
-        if cursor.rowcount:
-            project_revision(db, key, payload, source)
+    cursor = db.execute('INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,payload,domain,source))
+    if cursor.rowcount:
+        project_revision(db, key, payload, source)
     return key
 
 
+def validate_trusts(trusts: list) -> None:
+    if not isinstance(trusts, list) or len(trusts) > 100:
+        raise ValueError('invalid trust evidence')
+    for trust in trusts:
+        if (not isinstance(trust, dict) or set(trust) != {'target', 'direction'}
+                or not isinstance(trust['target'], str) or not 1 <= len(trust['target']) <= 253
+                or not trust['target'].strip() or not trust['target'].isprintable()
+                or trust['direction'] not in ('inbound', 'outbound', 'bidirectional', 'unknown')):
+            raise ValueError('invalid trust evidence')
+
+
 def validate_live(data: dict) -> str:
-    if type(data) is not dict or set(data) != {
+    if type(data) is not dict or type(data.get('schema_version')) is not int:
+        raise ValueError('invalid live revision')
+    fields = {
         'schema_version', 'domain', 'controller', 'started_at', 'ended_at', 'scope',
         'not_observed', 'objects',
-    } or type(data['schema_version']) is not int or data['schema_version'] != 1:
+    }
+    if data['schema_version'] == 2:
+        fields.update(('domain_guid', 'identity_guid', 'forest_root', 'trusts'))
+    if set(data) != fields or data['schema_version'] not in (1, 2):
         raise ValueError('invalid live revision')
     for field in ('domain', 'controller', 'started_at', 'ended_at'):
         value = data[field]
@@ -205,6 +246,18 @@ def validate_live(data: dict) -> str:
         seen_dns.append(obj['dn'].casefold())
     if len(set(seen_dns)) != len(scope) or set(seen_dns) != {dn.casefold() for dn in scope}:
         raise ValueError('invalid live revision scope')
+    if data['schema_version'] == 2:
+        guid = data['domain_guid']
+        if not isinstance(guid, str) or str(uuid.UUID(guid)) != guid or guid in seen_ids or not uuid.UUID(guid).int:
+            raise ValueError('invalid domain identity')
+        if any(not uuid.UUID(key).int for key in seen_ids):
+            raise ValueError('invalid object identity')
+        if not any(o['id'] == data['identity_guid'] and o['type'] == 'user' for o in objects):
+            raise ValueError('invalid collecting identity')
+        forest = data['forest_root']
+        if forest is not None and (not isinstance(forest, str) or not 1 <= len(forest) <= 2048):
+            raise ValueError('invalid forest evidence')
+        validate_trusts(data['trusts'])
     return json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 

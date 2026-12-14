@@ -26,7 +26,8 @@ def audit(path):
                     'ldaps_base': workspace.validate_live,
                 }
                 if (source not in validators or validators[source](data) != payload
-                        or data['domain'] != domain or hashlib.sha256(payload.encode()).hexdigest() != key):
+                        or data.get('domain_guid', data['domain']) != domain
+                        or hashlib.sha256(payload.encode()).hexdigest() != key):
                     raise ValueError('invalid revision')
             except (ValueError, TypeError):
                 issues.append('revision:'+key)

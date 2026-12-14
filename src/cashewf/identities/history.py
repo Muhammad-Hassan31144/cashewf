@@ -1,11 +1,10 @@
 """Immutable, content-addressed synthetic identity sets and analysis history."""
 import hashlib
 import json
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connection
 from cashewf.identities.membership import review
 
 
@@ -38,7 +37,7 @@ def _write(db, kind, value):
 
 
 def save(path, kind, value):
-    with closing(connect(path)) as db, db:
+    with connection(path) as db:
         return _write(db, kind, value)
 
 
@@ -52,8 +51,9 @@ def save_once(
     path: str | Path, kind: str, inputs: list[str], value: dict, *, membership: dict | None = None,
 ) -> str:
     """Publish the run and its optional membership record in one transaction."""
-    with closing(connect(path)) as db, db:
-        db.execute('BEGIN IMMEDIATE')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
         if _has_inputs(db):
             row = db.execute(
                 'SELECT record_id FROM analysis_inputs WHERE kind=? AND inputs=?', (kind, encode(inputs))
@@ -91,7 +91,7 @@ def has_once(db: sqlite3.Connection, kind: str, key: str) -> bool:
 
 
 def load_once(path: str | Path, kind: str, key: str | None = None) -> dict | list[str]:
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         if key is None:
             if not _has_inputs(db):
                 return []
@@ -104,7 +104,7 @@ def load_once(path: str | Path, kind: str, key: str | None = None) -> dict | lis
 
 
 def load(path, kind, key=None):
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='identity_history'").fetchone():
             if key is None: return []
             raise ValueError('unknown history record')

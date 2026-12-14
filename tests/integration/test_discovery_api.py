@@ -38,6 +38,16 @@ class DiscoveryAPITests(unittest.TestCase):
                 return response.status, json.loads(response.read())
 
         auth = {'Authorization': f'Bearer {token}'}
+        revision = discovery.collections(self.path)[0]['id']
+        objects = f'/api/objects?revision={revision}'
+        self.assertEqual(request(objects)[0], 401)
+        self.assertEqual(request(objects + '&offset=-1', auth)[0], 400)
+        self.assertEqual(request(objects + '&limit=1', auth)[1]['items'],
+                         discovery.objects(self.path, revision, 0, 1)['items'])
+        compare = f'/api/observations?before={revision}&after={revision}'
+        self.assertEqual(request(compare)[0], 401)
+        self.assertEqual(request(compare + '&limit=101', auth)[0], 400)
+        self.assertEqual(request(compare, auth)[1]['items'][0]['status'], 'UNCHANGED')
         findings = f'/api/findings?run={run}'
         self.assertEqual(request(findings)[0], 401)
         self.assertEqual(request(findings, {**auth, 'Host': 'attacker.invalid'})[0], 403)
