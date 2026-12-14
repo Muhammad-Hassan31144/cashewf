@@ -1,4 +1,7 @@
 import argparse
+import getpass
+from dataclasses import asdict
+from cashewf.auth.login import login
 import json
 import sys
 import sqlite3
@@ -28,6 +31,9 @@ def main(argv=None) -> int:
         check = sub.add_parser("doctor")
         check.add_argument("--json", action="store_true")
         sub.add_parser("init")
+        auth = sub.add_parser("login")
+        auth.add_argument("--dc", required=True)
+        auth.add_argument("--username", required=True)
         imp = sub.add_parser("import")
         imp.add_argument("file")
         snap = sub.add_parser("snapshots")
@@ -66,6 +72,12 @@ def main(argv=None) -> int:
         retrieve.add_argument("id")
         args = parser.parse_args(argv)
         debug = args.debug
+        if args.command == "login":
+            if not sys.stdin.isatty():
+                raise CashewfError(ErrorCode.INPUT)
+            result = login(args.dc, args.username, getpass.getpass("AD password: "))
+            print(json.dumps(asdict(result), sort_keys=True))
+            return 0 if result.ok else (2 if result.code == "CSH-INPUT-001" else 1)
         if args.command != "doctor":
             if args.command == "init":
                 workspace.init(args.workspace)

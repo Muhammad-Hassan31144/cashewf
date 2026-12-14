@@ -126,3 +126,8 @@ cashewf --workspace test-p01.sqlite3 comparisons list
 ```
 
 Use `membership` instead of `directory` with two analysis run IDs. Comparisons are content-addressed and reuse immutable history storage. Audit reconstructs synthetic normalized observations from canonical payloads, checks SQLite integrity and foreign keys, and verifies history hashes. It exits nonzero on detected inconsistency. This is not external authenticity or protection against a privileged database editor. Local regression suite: 26 tests passed, including dedicated v2 migration coverage. Hosted CI and live authorization validation remain outstanding.
+
+### Experimental AD login (authorized lab only)
+Install `python -m pip install -e '.[live]'` and run
+`cashewf login --dc dc.lab.test --username user@lab.test`.
+Use the actual DC hostname and an account you are authorized to use. LDAPS on 636 requires a trusted certificate matching the hostname. Password is prompted interactively. The command checks a single bind and disconnects; it does not create a persistent session or collect directory data. No plaintext fallback. Live integration is not yet validated.
