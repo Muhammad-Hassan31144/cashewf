@@ -115,3 +115,14 @@ cashewf --workspace test-p01.sqlite3 directory-diff "$BEFORE" "$AFTER"
 ```
 
 Compares stable synthetic object IDs, normalized attributes and observed membership edges independently of identity selection. Reports before/after evidence references, coverage assertions and status counts. Missing observations never establish removal, even when a fixture asserts complete coverage. Local regression suite: 23 tests passed. Live collection and effective authorization remain unimplemented.
+
+### Persistent comparisons and integrity audit (P03.3)
+
+```bash
+cashewf --workspace test-p01.sqlite3 audit
+CMP=$(cashewf --workspace test-p01.sqlite3 comparisons save directory "$BEFORE" "$AFTER")
+cashewf --workspace test-p01.sqlite3 comparisons show "$CMP"
+cashewf --workspace test-p01.sqlite3 comparisons list
+```
+
+Use `membership` instead of `directory` with two analysis run IDs. Comparisons are content-addressed and reuse immutable history storage. Audit reconstructs synthetic normalized observations from canonical payloads, checks SQLite integrity and foreign keys, and verifies history hashes. It exits nonzero on detected inconsistency. This is not external authenticity or protection against a privileged database editor. Local regression suite: 26 tests passed, including dedicated v2 migration coverage. Hosted CI and live authorization validation remain outstanding.

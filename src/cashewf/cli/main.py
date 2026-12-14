@@ -3,6 +3,7 @@ import json
 import sys
 import sqlite3
 from cashewf.storage import workspace
+from cashewf.storage.audit import audit
 from cashewf.identities.membership import review
 from cashewf.identities import history
 from cashewf.diff.membership import compare
@@ -53,12 +54,32 @@ def main(argv=None) -> int:
         directory = sub.add_parser("directory-diff")
         directory.add_argument("before")
         directory.add_argument("after")
+        sub.add_parser("audit")
+        comparisons = sub.add_parser("comparisons")
+        cs = comparisons.add_subparsers(dest="action", required=True)
+        save = cs.add_parser("save")
+        save.add_argument("kind", choices=["membership", "directory"])
+        save.add_argument("before")
+        save.add_argument("after")
+        cs.add_parser("list")
+        retrieve = cs.add_parser("show")
+        retrieve.add_argument("id")
         args = parser.parse_args(argv)
         debug = args.debug
         if args.command != "doctor":
             if args.command == "init":
                 workspace.init(args.workspace)
                 print("Workspace initialized.")
+            elif args.command == "audit":
+                result = audit(args.workspace)
+                print(json.dumps(result, sort_keys=True))
+                return 0 if result['ok'] else 1
+            elif args.command == "comparisons":
+                if args.action == "save":
+                    engine = compare if args.kind == "membership" else compare_directory
+                    print(history.save(args.workspace, "comparison", engine(args.workspace,args.before,args.after)))
+                else:
+                    print(json.dumps(history.load(args.workspace,"comparison",getattr(args,"id",None)),sort_keys=True))
             elif args.command == "import":
                 print(workspace.import_fixture(args.workspace, args.file))
             elif args.command == "membership":
