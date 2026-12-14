@@ -4,6 +4,7 @@ import sys
 import sqlite3
 from cashewf.storage import workspace
 from cashewf.identities.membership import review
+from cashewf.identities import history
 from cashewf import __version__
 from cashewf.diagnostics import doctor
 from cashewf.errors import ErrorCode, CashewfError
@@ -31,6 +32,19 @@ def main(argv=None) -> int:
         membership = sub.add_parser("membership")
         membership.add_argument("revision")
         membership.add_argument("identity")
+        sets = sub.add_parser("identity-set")
+        setsub = sets.add_subparsers(dest="action", required=True)
+        register = setsub.add_parser("register")
+        register.add_argument("revision")
+        register.add_argument("identities", nargs="+")
+        setsub.add_parser("list")
+        run = sub.add_parser("analyze")
+        run.add_argument("identity_set")
+        runs = sub.add_parser("runs")
+        runsub = runs.add_subparsers(dest="action", required=True)
+        runsub.add_parser("list")
+        show = runsub.add_parser("show")
+        show.add_argument("id")
         args = parser.parse_args(argv)
         debug = args.debug
         if args.command != "doctor":
@@ -41,6 +55,15 @@ def main(argv=None) -> int:
                 print(workspace.import_fixture(args.workspace, args.file))
             elif args.command == "membership":
                 print(json.dumps(review(args.workspace, args.revision, args.identity), sort_keys=True))
+            elif args.command == "identity-set":
+                if args.action == "register":
+                    print(history.register(args.workspace,args.revision,args.identities))
+                else:
+                    print(json.dumps(history.load(args.workspace,"set")))
+            elif args.command == "analyze":
+                print(history.analyze(args.workspace,args.identity_set))
+            elif args.command == "runs":
+                print(json.dumps(history.load(args.workspace,"run",getattr(args,"id",None)),sort_keys=True))
             else:
                 print(json.dumps(workspace.snapshots(args.workspace)))
             return 0

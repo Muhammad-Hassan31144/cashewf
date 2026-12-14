@@ -82,3 +82,18 @@ See AGENTS.md. Private development specifications and memory live in `dev/` and 
 ## License and attribution
 
 GPL-3.0-only for original Cashewf material; see LICENSE and NOTICE. Third-party material retains its own license. Project discovery was inspired by [unusualwork/red-team-tools](https://github.com/unusualwork/red-team-tools), a curated list. Cashewf is an independent project, not a fork.
+
+### Persistent identity sets and analysis history (P02)
+
+Register a selection against an imported synthetic revision, then persist and retrieve a deterministic membership analysis:
+
+```bash
+REV=$(cashewf --workspace test-p01.sqlite3 import examples/membership.json)
+SET_ID=$(cashewf --workspace test-p01.sqlite3 identity-set register "$REV" demo-1)
+RUN_ID=$(cashewf --workspace test-p01.sqlite3 analyze "$SET_ID")
+cashewf --workspace test-p01.sqlite3 runs show "$RUN_ID"
+cashewf --workspace test-p01.sqlite3 identity-set list
+cashewf --workspace test-p01.sqlite3 runs list
+```
+
+Selections are revision-bound, deduplicated and content-addressed. Each identity is reviewed separately. Repeated identical analyses reuse the same run ID; this is not a timestamped execution log. History is stored in an additive SQLite table with update/delete guards. This prototype does not calculate effective AD permissions. Local source regression suite: 20 tests passed; hosted CI not verified.
