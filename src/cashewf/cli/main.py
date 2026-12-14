@@ -5,6 +5,7 @@ import sqlite3
 from cashewf.storage import workspace
 from cashewf.identities.membership import review
 from cashewf.identities import history
+from cashewf.diff.membership import compare
 from cashewf import __version__
 from cashewf.diagnostics import doctor
 from cashewf.errors import ErrorCode, CashewfError
@@ -45,6 +46,9 @@ def main(argv=None) -> int:
         runsub.add_parser("list")
         show = runsub.add_parser("show")
         show.add_argument("id")
+        diff = sub.add_parser("diff")
+        diff.add_argument("before")
+        diff.add_argument("after")
         args = parser.parse_args(argv)
         debug = args.debug
         if args.command != "doctor":
@@ -62,6 +66,8 @@ def main(argv=None) -> int:
                     print(json.dumps(history.load(args.workspace,"set")))
             elif args.command == "analyze":
                 print(history.analyze(args.workspace,args.identity_set))
+            elif args.command == "diff":
+                print(json.dumps(compare(args.workspace,args.before,args.after),sort_keys=True))
             elif args.command == "runs":
                 print(json.dumps(history.load(args.workspace,"run",getattr(args,"id",None)),sort_keys=True))
             else:

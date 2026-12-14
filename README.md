@@ -49,7 +49,7 @@ REV=$(cashewf --workspace demo.sqlite3 import examples/membership.json)
 cashewf --workspace demo.sqlite3 membership "$REV" demo-1
 ```
 
-Returns observed direct and nested memberships, evidence IDs, coverage and cycle status. This is not effective authorization analysis. Identity selection uses synthetic fixture IDs; persistent identity registration is not yet implemented.
+Returns observed direct and nested memberships, evidence IDs, coverage and cycle status. This is not effective authorization analysis. Identity selection uses synthetic fixture IDs; persistent identity sets are supported.
 
 ### Tests
 
@@ -66,7 +66,7 @@ The schema v3 increment passed all 16 tests on the maintainer machine. The P02 m
 | P00 Foundation | Core verified |
 | P01 Persistence and fixtures | Schema v3 verified; additional audit gates open |
 | P02 Identity and analysis | Membership review implemented |
-| P03 Differential assessment | Planned |
+| P03 Differential assessment | Initial membership comparison implemented |
 | P04 CLI | Planned |
 | P05 Discovery Board | Planned |
 | P06 Relationship visualization | Planned |
@@ -97,3 +97,11 @@ cashewf --workspace test-p01.sqlite3 runs list
 ```
 
 Selections are revision-bound, deduplicated and content-addressed. Each identity is reviewed separately. Repeated identical analyses reuse the same run ID; this is not a timestamped execution log. History is stored in an additive SQLite table with update/delete guards. This prototype does not calculate effective AD permissions. Local source regression suite: 20 tests passed; hosted CI not verified.
+
+### Compare membership runs (P03 preview)
+
+```bash
+cashewf --workspace test-p01.sqlite3 diff "$BEFORE_RUN" "$AFTER_RUN"
+```
+
+Compares observed edges independently per identity. Same-revision selection changes are labeled newly/no longer relevant; across revisions new observations are not proof of newly created edges, and missing observations are not proof of removal. Mixed revision and selection changes are conservatively marked not comparable for unmatched identities. No effective permission or directory-wide change claims. Local regression suite: 21 tests passed.
