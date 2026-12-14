@@ -2,23 +2,105 @@
 import hashlib
 import json
 from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+import sqlite3
 from cashewf.storage.workspace import connect
 from cashewf.identities.membership import review
 
 
 def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(',', ':'))
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def _record_id(kind: str, payload: str) -> str:
+    return hashlib.sha256((kind + ':' + payload).encode()).hexdigest()
+
+
+def _read_record(db: sqlite3.Connection, kind: str, key: str) -> dict:
+    row = db.execute('SELECT payload FROM identity_history WHERE kind=? AND id=?', (kind, key)).fetchone()
+    if not row or _record_id(kind, row[0]) != key:
+        raise ValueError('unknown or invalid history record')
+    return json.loads(row[0])
+
+
+def _write(db, kind, value):
+    payload = encode(value)
+    key = _record_id(kind, payload)
+    db.execute('CREATE TABLE IF NOT EXISTS identity_history (kind TEXT NOT NULL, id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+    for action in ('UPDATE', 'DELETE'):
+        db.execute(f"CREATE TRIGGER IF NOT EXISTS history_{action.lower()} BEFORE {action} ON identity_history BEGIN SELECT RAISE(ABORT, 'immutable'); END")
+    inserted = db.execute('INSERT INTO identity_history VALUES (?,?,?) ON CONFLICT(id) DO NOTHING',
+                          (kind, key, payload))
+    if not inserted.rowcount:
+        _read_record(db, kind, key)
+    return key
 
 
 def save(path, kind, value):
-    payload = encode(value)
-    key = hashlib.sha256((kind + ':' + payload).encode()).hexdigest()
     with closing(connect(path)) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS identity_history (kind TEXT NOT NULL, id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+        return _write(db, kind, value)
+
+
+def _has_inputs(db: sqlite3.Connection) -> bool:
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_inputs'"
+    ).fetchone() is not None
+
+
+def save_once(
+    path: str | Path, kind: str, inputs: list[str], value: dict, *, membership: dict | None = None,
+) -> str:
+    """Publish the run and its optional membership record in one transaction."""
+    with closing(connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if _has_inputs(db):
+            row = db.execute(
+                'SELECT record_id FROM analysis_inputs WHERE kind=? AND inputs=?', (kind, encode(inputs))
+            ).fetchone()
+            if row:
+                try:
+                    cached = _read_record(db, kind, row[0])
+                    if membership is not None:
+                        if [cached[field] for field in ('dir_id', 'identity_id', 'ruleset_id')] != inputs:
+                            raise ValueError('analysis input mismatch')
+                        _read_record(db, 'run', cached['membership_run'])
+                except (KeyError, ValueError) as exc:
+                    raise sqlite3.IntegrityError('invalid cached analysis') from exc
+                return row[0]
+        if membership is not None:
+            value = {**value, 'membership_run': _write(db, 'run', membership)}
+        key = _write(db, kind, {**value, 'created_at': datetime.now(UTC).isoformat()})
+        db.execute(
+            'CREATE TABLE IF NOT EXISTS analysis_inputs (kind TEXT NOT NULL, inputs TEXT NOT NULL, '
+            'record_id TEXT NOT NULL UNIQUE REFERENCES identity_history(id), PRIMARY KEY(kind,inputs))'
+        )
         for action in ('UPDATE', 'DELETE'):
-            db.execute(f"CREATE TRIGGER IF NOT EXISTS history_{action.lower()} BEFORE {action} ON identity_history BEGIN SELECT RAISE(ABORT, 'immutable'); END")
-        db.execute('INSERT OR IGNORE INTO identity_history VALUES (?,?,?)', (kind,key,payload))
-    return key
+            db.execute(
+                f'CREATE TRIGGER IF NOT EXISTS analysis_inputs_{action.lower()} '
+                f'BEFORE {action} ON analysis_inputs BEGIN SELECT RAISE(ABORT, "immutable"); END'
+            )
+        db.execute('INSERT INTO analysis_inputs VALUES (?,?,?)', (kind, encode(inputs), key))
+        return key
+
+
+def has_once(db: sqlite3.Connection, kind: str, key: str) -> bool:
+    return _has_inputs(db) and db.execute(
+        'SELECT 1 FROM analysis_inputs WHERE kind=? AND record_id=?', (kind, key)
+    ).fetchone() is not None
+
+
+def load_once(path: str | Path, kind: str, key: str | None = None) -> dict | list[str]:
+    with closing(connect(path)) as db:
+        if key is None:
+            if not _has_inputs(db):
+                return []
+            return [row[0] for row in db.execute(
+                'SELECT record_id FROM analysis_inputs WHERE kind=? ORDER BY record_id', (kind,)
+            )]
+        if not has_once(db, kind, key):
+            raise ValueError('unknown analysis run')
+    return load(path, kind, key)
 
 
 def load(path, kind, key=None):
@@ -28,10 +110,7 @@ def load(path, kind, key=None):
             raise ValueError('unknown history record')
         if key is None:
             return [r[0] for r in db.execute('SELECT id FROM identity_history WHERE kind=? ORDER BY id',(kind,))]
-        row = db.execute('SELECT payload FROM identity_history WHERE kind=? AND id=?',(kind,key)).fetchone()
-        if not row or hashlib.sha256((kind+':'+row[0]).encode()).hexdigest()!=key:
-            raise ValueError('unknown or invalid history record')
-        return json.loads(row[0])
+        return _read_record(db, kind, key)
 
 
 def register(path, revision, identities):
@@ -41,7 +120,27 @@ def register(path, revision, identities):
     return save(path,'set',{'revision':revision,'identities':identities,'version':1})
 
 
-def analyze(path, key):
-    selection = load(path,'set',key)
-    results = [review(path,selection['revision'],i) for i in selection['identities']]
-    return save(path,'run',{'identity_set':key,'engine':'membership-v1','results':results})
+def edit(path: str | Path, key: str, action: str, identity: str) -> str:
+    selection = load(path, 'set', key)
+    identities = set(selection['identities'])
+    if action == 'add':
+        identities.add(identity)
+    elif action == 'remove' and identity in identities:
+        identities.remove(identity)
+    else:
+        raise ValueError('unknown identity selection')
+    if identities == set(selection['identities']):
+        return key
+    if identities:
+        return register(path, selection['revision'], identities)
+    return save(path, 'set', {**selection, 'identities': []})
+
+
+def prepare_membership(path: str | Path, key: str, selection: dict) -> dict:
+    results = [review(path, selection['revision'], identity) for identity in selection['identities']]
+    return {'identity_set': key, 'engine': 'membership-v1', 'results': results}
+
+
+def analyze(path: str | Path, key: str) -> str:
+    selection = load(path, 'set', key)
+    return save(path, 'run', prepare_membership(path, key, selection))

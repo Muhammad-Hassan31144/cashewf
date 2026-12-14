@@ -1,4 +1,4 @@
-name: Foundation CI
+name: Cashewf CI
 on: [push, pull_request]
 permissions:
   contents: read
@@ -13,6 +13,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install .
+      - run: python -m pip install '.[live]'
       - run: python -m unittest discover -s tests/unit -v
+      - run: python -m unittest discover -s tests/integration -v
       - run: cashewf doctor --json
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: python -m pip install build
+      # Build uses the source archive as the input to the wheel build.
+      - run: python -m build
+      - run: python -m pip install --no-deps dist/*.whl
+      - name: Smoke-test the installed offline preview
+        working-directory: ${{ runner.temp }}
+        run: |
+          cashewf doctor --json
+          cashewf --workspace preview.sqlite3 demo
+          cashewf --workspace preview.sqlite3 audit
+          python -c "from importlib.resources import files; ui = files('cashewf.api').joinpath('ui'); assert ui.joinpath('index.html').is_file(); assert ui.joinpath('assets/THIRD_PARTY_LICENSES.txt').is_file()"

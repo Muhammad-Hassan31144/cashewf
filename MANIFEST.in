@@ -1,0 +1,6 @@
+include AGENTS.md
+include assets/logo.svg assets/mascot.png
+include examples/demo.json examples/membership.json examples/membership-after.json
+include web/index.html web/package.json web/package-lock.json web/vite.config.js
+recursive-include web/src *.jsx *.css
+recursive-include tests *.py

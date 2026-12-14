@@ -1,7 +1,16 @@
 import argparse
+import getpass
+from contextlib import closing
+from dataclasses import asdict
+from importlib.resources import files
+from pathlib import Path
+from cashewf.auth.login import AuthenticationError, login
+from cashewf.application import discovery
+from cashewf.collection.ldap import CollectionError, collect
 import json
 import sys
 import sqlite3
+import warnings
 from cashewf.storage import workspace
 from cashewf.storage.audit import audit
 from cashewf.identities.membership import review
@@ -17,6 +26,18 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise CashewfError(ErrorCode.INPUT)
 
+
+def _password() -> str:
+    if not sys.stdin.isatty():
+        raise CashewfError(ErrorCode.INPUT)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("AD password: ")
+    except (getpass.GetPassWarning, EOFError):
+        raise CashewfError(ErrorCode.INPUT) from None
+
+
 def main(argv=None) -> int:
     debug = False
     try:
@@ -28,6 +49,15 @@ def main(argv=None) -> int:
         check = sub.add_parser("doctor")
         check.add_argument("--json", action="store_true")
         sub.add_parser("init")
+        sub.add_parser("demo")
+        auth = sub.add_parser("login")
+        auth.add_argument("--dc", required=True)
+        auth.add_argument("--username", required=True)
+        collector = sub.add_parser("collect")
+        collector.add_argument("--dc", required=True)
+        collector.add_argument("--domain", required=True)
+        collector.add_argument("--username", required=True)
+        collector.add_argument("--object-dn", action="append", required=True)
         imp = sub.add_parser("import")
         imp.add_argument("file")
         snap = sub.add_parser("snapshots")
@@ -41,13 +71,47 @@ def main(argv=None) -> int:
         register.add_argument("revision")
         register.add_argument("identities", nargs="+")
         setsub.add_parser("list")
+        identity = sub.add_parser("identity")
+        identity_action = identity.add_subparsers(dest="action", required=True)
+        identity_list = identity_action.add_parser("list")
+        identity_list.add_argument("identity_set", nargs="?")
+        for action in ("add", "remove"):
+            edit = identity_action.add_parser(action)
+            edit.add_argument("identity_set")
+            edit.add_argument("identity")
         run = sub.add_parser("analyze")
         run.add_argument("identity_set")
         runs = sub.add_parser("runs")
         runsub = runs.add_subparsers(dest="action", required=True)
-        runsub.add_parser("list")
+        runlist = runsub.add_parser("list")
+        runlist.add_argument("--findings", action="store_true")
         show = runsub.add_parser("show")
         show.add_argument("id")
+        rules = sub.add_parser("ruleset")
+        rule_action = rules.add_subparsers(dest="action", required=True)
+        rule_action.add_parser("list")
+        configure = rule_action.add_parser("save")
+        configure.add_argument("--critical", action="append", default=[])
+        analysis = sub.add_parser("run")
+        analysis.add_argument("identity_set")
+        analysis.add_argument("--ruleset", default=discovery.DEFAULT_RULESET)
+        result = sub.add_parser("findings")
+        result.add_argument("action", choices=["list"])
+        result.add_argument("run")
+        result.add_argument("--origin")
+        result.add_argument("--offset", type=int, default=0)
+        result.add_argument("--limit", type=int, default=discovery.LIMIT)
+        result.add_argument("--status", choices=["observed", "unknown"])
+        inspect = sub.add_parser("inspect")
+        inspect.add_argument("run")
+        inspect.add_argument("id")
+        evidence = sub.add_parser("evidence")
+        evidence.add_argument("revision")
+        evidence.add_argument("id")
+        export = sub.add_parser("export")
+        export.add_argument("run")
+        board = sub.add_parser("serve")
+        board.add_argument("--port", type=int, default=0)
         diff = sub.add_parser("diff")
         diff.add_argument("before")
         diff.add_argument("after")
@@ -66,10 +130,51 @@ def main(argv=None) -> int:
         retrieve.add_argument("id")
         args = parser.parse_args(argv)
         debug = args.debug
+        if args.command == "login":
+            result = login(args.dc, args.username, _password())
+            print(json.dumps(asdict(result), sort_keys=True))
+            return 0 if result.ok else (2 if result.code == "CSH-INPUT-001" else 1)
+        if args.command == "collect":
+            with closing(workspace.connect(args.workspace)):
+                pass
+            result = collect(args.workspace, args.dc, args.domain, args.username, _password(), args.object_dn)
+            print(json.dumps(result, sort_keys=True))
+            return 0
         if args.command != "doctor":
             if args.command == "init":
                 workspace.init(args.workspace)
                 print("Workspace initialized.")
+            elif args.command == "demo":
+                with files('cashewf.application').joinpath('membership.json').open('rb') as fixture:
+                    payload = workspace.read_fixture(fixture)
+                if not Path(args.workspace).exists():
+                    workspace.init(args.workspace)
+                revision = workspace.import_payload(args.workspace, payload)
+                selection = history.register(args.workspace, revision, ['demo-1'])
+                run_id = discovery.analyze(args.workspace, selection)
+                print(json.dumps(discovery.run_summary(args.workspace, run_id), sort_keys=True))
+            elif args.command == "ruleset":
+                if args.action == "save":
+                    print(discovery.ruleset(args.workspace, args.critical))
+                else:
+                    print(json.dumps([discovery.DEFAULT_RULESET, *history.load(args.workspace, 'ruleset')]))
+            elif args.command == "run":
+                print(discovery.analyze(args.workspace, args.identity_set, args.ruleset))
+            elif args.command == "findings":
+                print(json.dumps(discovery.findings(
+                    args.workspace, args.run, args.origin, args.offset, args.limit, args.status
+                ), sort_keys=True))
+            elif args.command == "inspect":
+                print(json.dumps(discovery.inspect(args.workspace, args.run, args.id), sort_keys=True))
+            elif args.command == "evidence":
+                print(json.dumps(discovery.evidence(args.workspace, args.revision, args.id), sort_keys=True))
+            elif args.command == "export":
+                print(json.dumps(discovery.export_run(args.workspace, args.run), sort_keys=True))
+            elif args.command == "serve":
+                from cashewf.api.server import serve
+                if not 0 <= args.port <= 65535:
+                    raise CashewfError(ErrorCode.INPUT)
+                serve(args.workspace, args.port)
             elif args.command == "audit":
                 result = audit(args.workspace)
                 print(json.dumps(result, sort_keys=True))
@@ -89,14 +194,27 @@ def main(argv=None) -> int:
                     print(history.register(args.workspace,args.revision,args.identities))
                 else:
                     print(json.dumps(history.load(args.workspace,"set")))
+            elif args.command == "identity":
+                if args.action == "list":
+                    print(json.dumps(history.load(args.workspace, "set", args.identity_set), sort_keys=True))
+                else:
+                    print(history.edit(args.workspace, args.identity_set, args.action, args.identity))
             elif args.command == "analyze":
                 print(history.analyze(args.workspace,args.identity_set))
             elif args.command == "directory-diff":
                 print(json.dumps(compare_directory(args.workspace,args.before,args.after),sort_keys=True))
             elif args.command == "diff":
-                print(json.dumps(compare(args.workspace,args.before,args.after),sort_keys=True))
+                print(json.dumps(discovery.compare_runs(args.workspace,args.before,args.after),sort_keys=True))
             elif args.command == "runs":
-                print(json.dumps(history.load(args.workspace,"run",getattr(args,"id",None)),sort_keys=True))
+                if args.action == "list":
+                    runs = discovery.list_runs(args.workspace) if args.findings else history.load(args.workspace, "run")
+                    print(json.dumps(runs, sort_keys=True))
+                else:
+                    try:
+                        run = discovery.run_summary(args.workspace, args.id)
+                    except ValueError:
+                        run = history.load(args.workspace, "run", args.id)
+                    print(json.dumps(run, sort_keys=True))
             else:
                 print(json.dumps(workspace.snapshots(args.workspace)))
             return 0
@@ -109,6 +227,12 @@ def main(argv=None) -> int:
         return 0 if result["ok"] else 1
     except KeyboardInterrupt:
         code, status, message = ErrorCode.INTERRUPTED, 130, "Interrupted."
+    except AuthenticationError as exc:
+        print(f"{exc.result.code}: {exc.result.message}", file=sys.stderr)
+        return 2 if exc.result.code == ErrorCode.INPUT.value else 1
+    except CollectionError as exc:
+        print(f"{exc.code}: {exc}", file=sys.stderr)
+        return 1
     except CashewfError as exc:
         code, status, message = exc.code, 2, "Invalid input. Use --help."
     except ValueError:

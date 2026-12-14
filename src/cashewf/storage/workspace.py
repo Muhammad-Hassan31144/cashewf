@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import uuid
+from datetime import datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
 from contextlib import closing
@@ -37,6 +38,29 @@ def _normalize(db, key, payload):
                    (key, evidence, 'synthetic_fixture', excerpt, None, 'unknown'))
         db.execute('INSERT INTO ad_objects VALUES (?,?,?,?,?,?,?,?)',
                    (key, oid, obj['id'], obj['name'], obj['type'], None, None, evidence))
+
+
+def _validate_permissions(records, objects):
+    if type(records) is not list or len(records) > 10000:
+        raise ValueError('invalid permission records')
+    principals = {o['id'] for o in objects if o['type'] in ('user', 'group', 'computer')}
+    targets = {o['id'] for o in objects}
+    seen = set()
+    for record in records:
+        if type(record) is not dict or set(record) != {'principal', 'target', 'permission', 'effect'}:
+            raise ValueError('invalid permission record')
+        if any(type(value) is not str for value in record.values()):
+            raise ValueError('invalid permission record')
+        principal, target, permission, effect = (
+            record[field] for field in ('principal', 'target', 'permission', 'effect')
+        )
+        if (principal not in principals or target not in targets or effect not in ('allow', 'deny')
+                or not 1 <= len(permission) <= 128 or not permission.isprintable()):
+            raise ValueError('invalid permission record')
+        key = (principal, target, permission, effect)
+        if key in seen:
+            raise ValueError('duplicate permission record')
+        seen.add(key)
 
 
 def _migrate(db):
@@ -74,16 +98,22 @@ def connect(path):
     db = sqlite3.connect(Path(path).resolve().as_uri()+'?mode=rw', uri=True)
     try:
         db.execute('PRAGMA foreign_keys=ON')
-        _migrate(db)
+        if db.execute('PRAGMA user_version').fetchone()[0] != 3:
+            _migrate(db)
         return db
     except BaseException:
         db.close()
         raise
 
 def validate(data):
-    if type(data) is not dict or type(data.get('schema_version')) is not int or data['schema_version'] not in (1,2):
+    if type(data) is not dict or type(data.get('schema_version')) is not int or data['schema_version'] not in (1, 2, 3):
         raise ValueError('invalid fixture')
-    expected = {'schema_version','domain','objects'} | ({'relationships','collection'} if data['schema_version']==2 else set())
+    version = data['schema_version']
+    expected = {'schema_version', 'domain', 'objects'}
+    if version >= 2:
+        expected.update(('relationships', 'collection'))
+    if version == 3:
+        expected.add('permission_records')
     if set(data) != expected:
         raise ValueError('invalid fixture')
     if data['domain'] != 'demo.invalid' or type(data['objects']) is not list or len(data['objects']) > 10000:
@@ -93,13 +123,20 @@ def validate(data):
         if type(obj) is not dict or set(obj) != {'id','name','type'} or any(type(v) is not str or not v or len(v)>256 for v in obj.values()) or obj['type'] not in {'user','group','computer','ou'} or obj['id'] in seen:
             raise ValueError('invalid object')
         seen.add(obj['id'])
-    if data['schema_version']==2:
+    if version >= 2:
         _validate_context(data, seen)
+    if version == 3:
+        _validate_permissions(data['permission_records'], data['objects'])
     return json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 def import_fixture(path, fixture):
     with open(fixture,'rb') as f:
-        raw = f.read(2_000_001)
+        payload = read_fixture(f)
+    return import_payload(path, payload)
+
+
+def read_fixture(stream):
+    raw = stream.read(2_000_001)
     if len(raw)>2_000_000:
         raise ValueError('fixture too large')
     def pairs(items):
@@ -107,14 +144,89 @@ def import_fixture(path, fixture):
         if len(result)!=len(items):
             raise ValueError('duplicate key')
         return result
-    payload = validate(json.loads(raw, object_pairs_hook=pairs))
+    return validate(json.loads(raw, object_pairs_hook=pairs))
+
+
+def import_payload(path, payload):
+    if validate(json.loads(payload)) != payload:
+        raise ValueError('invalid canonical fixture')
+    return store_revision(path, payload, 'demo.invalid', 'synthetic_fixture')
+
+
+def store_revision(path, payload, domain, source):
+    if source == 'ldaps_base':
+        data = json.loads(payload)
+        if validate_live(data) != payload or data['domain'] != domain:
+            raise ValueError('invalid canonical live revision')
+    elif source != 'synthetic_fixture':
+        raise ValueError('unknown revision source')
     key = hashlib.sha256(payload.encode()).hexdigest()
     with closing(connect(path)) as db, db:
-        cursor = db.execute('INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,payload,'demo.invalid','synthetic_fixture'))
+        cursor = db.execute('INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,payload,domain,source))
         if cursor.rowcount:
-            _normalize(db,key,payload)
-            _context(db,key,payload)
+            project_revision(db, key, payload, source)
     return key
+
+
+def validate_live(data: dict) -> str:
+    if type(data) is not dict or set(data) != {
+        'schema_version', 'domain', 'controller', 'started_at', 'ended_at', 'scope',
+        'not_observed', 'objects',
+    } or type(data['schema_version']) is not int or data['schema_version'] != 1:
+        raise ValueError('invalid live revision')
+    for field in ('domain', 'controller', 'started_at', 'ended_at'):
+        value = data[field]
+        if type(value) is not str or not value or len(value) > 253:
+            raise ValueError('invalid live revision metadata')
+    started, ended = (datetime.fromisoformat(data[field]) for field in ('started_at', 'ended_at'))
+    if started.utcoffset() != timedelta(0) or ended.utcoffset() != timedelta(0) or ended < started:
+        raise ValueError('invalid observation interval')
+    scope, missing, objects = (data[field] for field in ('scope', 'not_observed', 'objects'))
+    if (type(scope) is not list or not 1 <= len(scope) <= 20 or type(missing) is not list
+            or type(objects) is not list or len(missing) + len(objects) != len(scope)):
+        raise ValueError('invalid live revision scope')
+    if any(type(dn) is not str or not dn or len(dn) > 2048 for dn in scope + missing):
+        raise ValueError('invalid live revision scope')
+    seen_dns = [dn.casefold() for dn in missing]
+    seen_ids = set()
+    for obj in objects:
+        if type(obj) is not dict or set(obj) != {'id', 'name', 'type', 'dn', 'observed_at'} or any(
+            type(value) is not str or not value for value in obj.values()
+        ):
+            raise ValueError('invalid observed object')
+        if (str(uuid.UUID(obj['id'])) != obj['id'] or obj['id'] in seen_ids
+                or obj['type'] not in ('user', 'group', 'computer', 'ou')
+                or len(obj['name']) > 1024 or len(obj['dn']) > 2048):
+            raise ValueError('invalid observed object')
+        observed_at = datetime.fromisoformat(obj['observed_at'])
+        if observed_at.utcoffset() != timedelta(0) or not started <= observed_at <= ended:
+            raise ValueError('invalid observation timestamp')
+        seen_ids.add(obj['id'])
+        seen_dns.append(obj['dn'].casefold())
+    if len(set(seen_dns)) != len(scope) or set(seen_dns) != {dn.casefold() for dn in scope}:
+        raise ValueError('invalid live revision scope')
+    return json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def project_revision(db, key, payload, source):
+    if source == 'synthetic_fixture':
+        _normalize(db, key, payload)
+        _context(db, key, payload)
+        return
+    if source != 'ldaps_base':
+        raise ValueError('unknown revision source')
+    data = json.loads(payload)
+    db.execute('INSERT INTO collection_context VALUES (?,?)', (key, 'partial'))
+    for obj in data['objects']:
+        oid = obj['id']
+        evidence = hashlib.sha256((key + ':' + oid).encode()).hexdigest()
+        excerpt = json.dumps(obj, sort_keys=True, separators=(',', ':'))
+        db.execute('INSERT INTO evidence_records VALUES (?,?,?,?,?,?)',
+                   (key, evidence, source, excerpt, obj['observed_at'], 'partial'))
+        db.execute('INSERT INTO ad_objects VALUES (?,?,?,?,?,?,?,?)',
+                   (key, oid, oid, obj['name'], obj['type'], None, obj['dn'], evidence))
+    db.execute('INSERT INTO revision_seals VALUES (?)', (key,))
+
 
 def snapshots(path):
     with closing(connect(path)) as db:
@@ -147,6 +259,11 @@ def _context(db,key,payload):
         eid=hashlib.sha256((key+':member_of:'+source+':'+target).encode()).hexdigest()
         db.execute('INSERT INTO evidence_records VALUES (?,?,?,?,?,?)',(key,eid,'synthetic_fixture',json.dumps(r,sort_keys=True,separators=(',',':')),None,'unknown'))
         db.execute('INSERT INTO relationships VALUES (?,?,?,?,?)',(key,source,target,'member_of',eid))
+    for record in data.get('permission_records', []):
+        excerpt = json.dumps(record, sort_keys=True, separators=(',', ':'))
+        eid = hashlib.sha256((key + ':permission_record:' + excerpt).encode()).hexdigest()
+        db.execute('INSERT INTO evidence_records VALUES (?,?,?,?,?,?)',
+                   (key, eid, 'synthetic_fixture', excerpt, None, 'unknown'))
     db.execute('INSERT INTO revision_seals VALUES (?)',(key,))
 
 
