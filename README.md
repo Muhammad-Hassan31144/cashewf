@@ -42,21 +42,30 @@ Use a fresh filename for initialization. Existing prototype databases migrate au
 
 Import `examples/membership.json` for a synthetic membership observation. Schema v3 upgrades existing workspaces on open; back up first. Coverage describes the fixture declaration, not verified live collection.
 
+### Identity membership review
+
+```bash
+REV=$(cashewf --workspace demo.sqlite3 import examples/membership.json)
+cashewf --workspace demo.sqlite3 membership "$REV" demo-1
+```
+
+Returns observed direct and nested memberships, evidence IDs, coverage and cycle status. This is not effective authorization analysis. Identity selection uses synthetic fixture IDs; persistent identity registration is not yet implemented.
+
 ### Tests
 
 ```bash
 python -m unittest discover -s tests/unit -v
 ```
 
-The schema v3 increment passed 16 tests in the development environment; maintainer verification is pending. The previous 14-test build passed on Python 3.14. Hosted CI and the full distribution compatibility matrix remain unverified.
+The schema v3 increment passed all 16 tests on the maintainer machine. The P02 membership review increment passed 18 tests in the development environment. The previous 14-test build passed on Python 3.14. Hosted CI and the full distribution compatibility matrix remain unverified.
 
 ## Roadmap
 
 | Phase | Status |
 | --- | --- |
 | P00 Foundation | Core verified |
-| P01 Persistence and fixtures | Schema v3 increment; maintainer verification pending |
-| P02 Identity and analysis | Planned |
+| P01 Persistence and fixtures | Schema v3 verified; additional audit gates open |
+| P02 Identity and analysis | Membership review implemented |
 | P03 Differential assessment | Planned |
 | P04 CLI | Planned |
 | P05 Discovery Board | Planned |

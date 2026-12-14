@@ -3,6 +3,7 @@ import json
 import sys
 import sqlite3
 from cashewf.storage import workspace
+from cashewf.identities.membership import review
 from cashewf import __version__
 from cashewf.diagnostics import doctor
 from cashewf.errors import ErrorCode, CashewfError
@@ -27,6 +28,9 @@ def main(argv=None) -> int:
         imp.add_argument("file")
         snap = sub.add_parser("snapshots")
         snap.add_argument("action", choices=["list"])
+        membership = sub.add_parser("membership")
+        membership.add_argument("revision")
+        membership.add_argument("identity")
         args = parser.parse_args(argv)
         debug = args.debug
         if args.command != "doctor":
@@ -35,6 +39,8 @@ def main(argv=None) -> int:
                 print("Workspace initialized.")
             elif args.command == "import":
                 print(workspace.import_fixture(args.workspace, args.file))
+            elif args.command == "membership":
+                print(json.dumps(review(args.workspace, args.revision, args.identity), sort_keys=True))
             else:
                 print(json.dumps(workspace.snapshots(args.workspace)))
             return 0
