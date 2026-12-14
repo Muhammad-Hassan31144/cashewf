@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "cashewf"
+version = "0.1.0.dev0"
+description = "Local directory assessment foundation"
+requires-python = ">=3.12"
+license = "GPL-3.0-only"
+readme = "README.md"
+dependencies = []
+[project.scripts]
+cashewf = "cashewf.cli.main:main"
+[tool.setuptools.packages.find]
+where = ["src"]

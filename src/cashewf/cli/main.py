@@ -1,0 +1,61 @@
+import argparse
+import json
+import sys
+import sqlite3
+from cashewf.storage import workspace
+from cashewf import __version__
+from cashewf.diagnostics import doctor
+from cashewf.errors import ErrorCode, CashewfError
+from cashewf.logging import debug_event
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise CashewfError(ErrorCode.INPUT)
+
+def main(argv=None) -> int:
+    debug = False
+    try:
+        parser = Parser(prog="cashewf")
+        parser.add_argument("--version", action="version", version=__version__)
+        parser.add_argument("--debug", action="store_true")
+        parser.add_argument("--workspace", default="workspace.sqlite3")
+        sub = parser.add_subparsers(dest="command", required=True)
+        check = sub.add_parser("doctor")
+        check.add_argument("--json", action="store_true")
+        sub.add_parser("init")
+        imp = sub.add_parser("import")
+        imp.add_argument("file")
+        snap = sub.add_parser("snapshots")
+        snap.add_argument("action", choices=["list"])
+        args = parser.parse_args(argv)
+        debug = args.debug
+        if args.command != "doctor":
+            if args.command == "init":
+                workspace.init(args.workspace)
+                print("Workspace initialized.")
+            elif args.command == "import":
+                print(workspace.import_fixture(args.workspace, args.file))
+            else:
+                print(json.dumps(workspace.snapshots(args.workspace)))
+            return 0
+        result = doctor()
+        if args.json:
+            print(json.dumps(result, sort_keys=True))
+        else:
+            for item in result["checks"]:
+                print(f"{item['name']}: {'PASS' if item['ok'] else 'FAIL ' + item['code']}")
+        return 0 if result["ok"] else 1
+    except KeyboardInterrupt:
+        code, status, message = ErrorCode.INTERRUPTED, 130, "Interrupted."
+    except CashewfError as exc:
+        code, status, message = exc.code, 2, "Invalid input. Use --help."
+    except ValueError:
+        code, status, message = ErrorCode.INPUT, 2, "Invalid fixture or schema."
+    except (OSError, sqlite3.Error):
+        code, status, message = ErrorCode.SQLITE, 1, "Workspace or file operation failed."
+    except Exception:
+        code, status, message = ErrorCode.INTERNAL, 1, "Unexpected failure. Report the error code."
+    print(f"{code.value}: {message}", file=sys.stderr)
+    if debug:
+        debug_event(code, sys.stderr)
+    return status

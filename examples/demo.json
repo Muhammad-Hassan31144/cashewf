@@ -1,0 +1,1 @@
+{"schema_version":1,"domain":"demo.invalid","objects":[{"id":"demo-1","name":"Example User","type":"user"},{"id":"demo-2","name":"Example Group","type":"group"}]}

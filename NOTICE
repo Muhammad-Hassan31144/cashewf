@@ -1,0 +1,8 @@
+Cashewf — attribution and licensing
+
+Project inspiration: unusualwork/red-team-tools
+https://github.com/unusualwork/red-team-tools
+Upstream repository identifies its license as GPL-3.0.
+Cashewf is an independent project inspired by the curated list, not an upstream fork. No upstream implementation code is included in this starter. No endorsement is implied.
+
+Original Cashewf starter material is offered under GPL-3.0-only, subject to maintainer approval. Preserve existing copyright and license notices for any later imported material. Record upstream URL, commit, file paths, license and modifications before reuse. Do not assume all tools linked by the curated list share its license.
