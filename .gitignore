@@ -21,3 +21,18 @@ dist/
 *.ccache
 *.keytab
 *.log
+# Additional local artifacts
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3-*
+/data/
+/captures/
+/exports/
+/logs/
+*.pem
+*.key
+*.zip
+build/
+.coverage
