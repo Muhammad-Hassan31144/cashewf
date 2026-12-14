@@ -120,7 +120,7 @@ Collection coverage is always partial. Missing objects are recorded as unobserve
 PYTHONPATH=src python -m unittest discover -s tests/unit -v
 ```
 
-Run the local HTTP integration tests with `PYTHONPATH=src python -m unittest discover -s tests/integration -v` on a host with loopback sockets enabled. Live AD validation and hosted CI remain outstanding.
+Run integration tests with `PYTHONPATH=src python -m unittest discover -s tests/integration -v` on a host with loopback sockets enabled. Install the live extra and have OpenSSL available to exercise the real LDAP provider against a temporary local TLS peer. These tests cover certificate and hostname rejection and a rejected bind over a trusted connection. Live AD validation and hosted CI remain outstanding.
 
 See AGENTS.md. Private specifications and memory live in `dev/` and are excluded from Git. Keep real assessment data and credentials out of the repository.
 

@@ -2,6 +2,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+import socket
 import ssl
 from typing import Any
 
@@ -40,10 +41,19 @@ def authenticated_connection(
             raise AuthenticationError('CSH-AUTH-001', 'LDAP dependency unavailable.') from None
         errors = (LDAPException, OSError)
 
+        class VerifiedTLS(Tls):
+            def wrap_socket(self, connection, do_handshake=False):
+                # Check both the certificate chain and hostname during the
+                # handshake, so a failed check closes the socket before bind.
+                context = ssl.create_default_context()
+                connection.socket = context.wrap_socket(
+                    connection.socket, server_hostname=host, do_handshake_on_connect=do_handshake,
+                )
+
         def provider():
             server = Server(
                 host, port=636, use_ssl=True, get_info=NONE, connect_timeout=5,
-                tls=Tls(validate=ssl.CERT_REQUIRED, sni=host),
+                tls=VerifiedTLS(validate=ssl.CERT_REQUIRED, sni=host),
             )
             return Connection(
                 server, user=principal, password=password, receive_timeout=5,
@@ -68,6 +78,13 @@ def authenticated_connection(
                 connection.unbind()
             except errors:
                 pass
+            finally:
+                transport = getattr(connection, 'socket', None)
+                if isinstance(transport, socket.socket):
+                    try:
+                        transport.close()
+                    except OSError:
+                        pass
 
 
 def login(

@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install .
+      - run: python -m pip install '.[live]'
       - run: python -m unittest discover -s tests/unit -v
       - run: python -m unittest discover -s tests/integration -v
       - run: cashewf doctor --json
