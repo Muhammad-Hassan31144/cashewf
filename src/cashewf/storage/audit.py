@@ -20,14 +20,19 @@ def audit(path):
         revisions = db.execute('SELECT id,payload,domain_id,source FROM directory_revisions ORDER BY id').fetchall()
         for key, payload, domain, source in revisions:
             try:
-                if workspace.validate(json.loads(payload)) != payload or hashlib.sha256(payload.encode()).hexdigest() != key or (domain,source) != ('demo.invalid','synthetic_fixture'):
+                data = json.loads(payload)
+                validators = {
+                    'synthetic_fixture': workspace.validate,
+                    'ldaps_base': workspace.validate_live,
+                }
+                if (source not in validators or validators[source](data) != payload
+                        or data['domain'] != domain or hashlib.sha256(payload.encode()).hexdigest() != key):
                     raise ValueError('invalid revision')
             except (ValueError, TypeError):
                 issues.append('revision:'+key)
                 continue
             expected.execute('INSERT INTO directory_revisions VALUES (?,?,?,?)',(key,payload,domain,source))
-            workspace._normalize(expected,key,payload)
-            workspace._context(expected,key,payload)
+            workspace.project_revision(expected, key, payload, source)
             for table in tables:
                 query = f'SELECT * FROM {table} WHERE dir_id=? ORDER BY 1'
                 if set(db.execute(query,(key,)).fetchall()) != set(expected.execute(query,(key,)).fetchall()):
@@ -36,4 +41,24 @@ def audit(path):
             for kind,key,payload in db.execute('SELECT kind,id,payload FROM identity_history ORDER BY id'):
                 if hashlib.sha256((kind+':'+payload).encode()).hexdigest()!=key:
                     issues.append('history:'+key)
-    return {'ok':not issues,'issues':issues,'revisions_checked':len(revisions),'scope':'synthetic payload consistency; not external authenticity'}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_inputs'").fetchone():
+            for kind, inputs, key, payload in db.execute(
+                'SELECT a.kind,a.inputs,a.record_id,h.payload FROM analysis_inputs a '
+                'LEFT JOIN identity_history h ON h.id=a.record_id AND h.kind=a.kind ORDER BY a.record_id'
+            ):
+                try:
+                    run = json.loads(payload)
+                    if kind != 'analysis' or json.loads(inputs) != [
+                        run[field] for field in ('dir_id', 'identity_id', 'ruleset_id')
+                    ]:
+                        raise ValueError('invalid analysis inputs')
+                    for finding in run['findings']:
+                        if not finding['evidence_ids'] or any(
+                            not db.execute(
+                                'SELECT 1 FROM evidence_records WHERE dir_id=? AND id=?', (run['dir_id'], ref)
+                            ).fetchone() for ref in finding['evidence_ids']
+                        ):
+                            raise ValueError('invalid analysis evidence')
+                except (KeyError, ValueError, TypeError):
+                    issues.append('analysis:' + key)
+    return {'ok':not issues,'issues':issues,'revisions_checked':len(revisions),'scope':'stored observation consistency'}

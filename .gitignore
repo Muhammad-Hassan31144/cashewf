@@ -10,6 +10,7 @@ __pycache__/
 # Frontend
 node_modules/
 dist/
+/src/cashewf/api/ui/
 # Local assessment data
 /workspaces/
 *.sqlite3

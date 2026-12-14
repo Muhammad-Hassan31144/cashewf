@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cashewf"
 version = "0.1.0.dev0"
-description = "Local directory assessment foundation"
+description = "Local evidence review and read-only directory assessment"
 requires-python = ">=3.12"
 license = "GPL-3.0-only"
 readme = "README.md"
@@ -17,3 +17,5 @@ cashewf = "cashewf.cli.main:main"
 where = ["src"]
 [tool.setuptools.package-data]
 "cashewf.storage" = ["schema.sql"]
+"cashewf.application" = ["membership.json"]
+"cashewf.api" = ["ui/index.html", "ui/assets/*"]

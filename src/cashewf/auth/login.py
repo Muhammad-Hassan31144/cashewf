@@ -1,6 +1,10 @@
-"""One-shot, TLS-verified LDAP authentication; no persisted credentials."""
+"""TLS-verified LDAP authentication with a process-local connection lifetime."""
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import ssl
+from typing import Any
+
 
 @dataclass(frozen=True)
 class LoginResult:
@@ -9,34 +13,68 @@ class LoginResult:
     message: str
 
 
-def login(host, principal, password, *, provider=None):
-    if not host or not principal or not password or any(c.isspace() for c in host) or any(c in host for c in '/:@'):
-        return LoginResult(False, 'CSH-INPUT-001', 'Invalid connection input.')
+class AuthenticationError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.result = LoginResult(False, code, message)
+
+
+@contextmanager
+def authenticated_connection(
+    host: str, principal: str, password: str, *, provider: Callable[[], Any] | None = None
+) -> Iterator[Any]:
+    """Yield a verified connection and unbind on every exit from the context."""
+    if (
+        not host or not principal or not password
+        or any(c.isspace() or ord(c) < 32 for c in host)
+        or any(c in host for c in '/:@')
+    ):
+        raise AuthenticationError('CSH-INPUT-001', 'Invalid connection input.')
+
+    errors: tuple[type[Exception], ...] = (OSError,)
     if provider is None:
         try:
-            from ldap3 import Server, Connection, Tls, NONE
+            from ldap3 import Connection, NONE, Server, Tls
             from ldap3.core.exceptions import LDAPException
         except ImportError:
-            return LoginResult(False, 'CSH-AUTH-001', 'LDAP dependency unavailable.')
-        def provider():
-            server = Server(host, port=636, use_ssl=True, tls=Tls(validate=ssl.CERT_REQUIRED, valid_names=[host]), get_info=NONE, connect_timeout=5)
-            return Connection(server, user=principal, password=password, receive_timeout=5, auto_referrals=False, raise_exceptions=False)
+            raise AuthenticationError('CSH-AUTH-001', 'LDAP dependency unavailable.') from None
         errors = (LDAPException, OSError)
-    else:
-        errors = (OSError,)
-    conn = None
+
+        def provider():
+            server = Server(
+                host, port=636, use_ssl=True, get_info=NONE, connect_timeout=5,
+                tls=Tls(validate=ssl.CERT_REQUIRED, sni=host),
+            )
+            return Connection(
+                server, user=principal, password=password, receive_timeout=5,
+                auto_referrals=False, raise_exceptions=False, read_only=True,
+            )
+
+    connection = None
     try:
-        conn = provider()
-        if conn.bind() and conn.bound:
-            return LoginResult(True, 'CSH-AUTH-000', 'Authentication successful.')
-        if (conn.result or {}).get('result') == 49:
-            return LoginResult(False, 'CSH-AUTH-002', 'Authentication rejected.')
-        return LoginResult(False, 'CSH-AUTH-003', 'LDAP bind failed.')
-    except errors:
-        return LoginResult(False, 'CSH-AUTH-004', 'Secure LDAP connection failed.')
+        try:
+            connection = provider()
+            accepted = connection.bind() and connection.bound
+        except errors:
+            raise AuthenticationError('CSH-AUTH-004', 'Secure LDAP connection failed.') from None
+        if not accepted:
+            if (connection.result or {}).get('result') == 49:
+                raise AuthenticationError('CSH-AUTH-002', 'Authentication rejected.')
+            raise AuthenticationError('CSH-AUTH-003', 'LDAP bind failed.')
+        yield connection
     finally:
-        if conn is not None:
+        if connection is not None:
             try:
-                conn.unbind()
+                connection.unbind()
             except errors:
                 pass
+
+
+def login(
+    host: str, principal: str, password: str, *, provider: Callable[[], Any] | None = None
+) -> LoginResult:
+    try:
+        with authenticated_connection(host, principal, password, provider=provider):
+            return LoginResult(True, 'CSH-AUTH-000', 'Authentication successful.')
+    except AuthenticationError as exc:
+        return exc.result
