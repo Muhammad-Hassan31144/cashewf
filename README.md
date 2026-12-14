@@ -15,7 +15,7 @@ Cashewf (pronounced Kashif, Arabic: كاشف, discoverer) is a Linux-native, rea
 - Transactional schema v1 to v2 migration preserving existing snapshot IDs.
 - Foreign-key enforcement and rollback on failed imports.
 
-**Status:** early development, P01 persistence. No live AD collector, permission analysis, differential engine or dashboard is available yet. Synthetic identifiers are not observed AD GUIDs. Full revision sealing and relationship storage remain pending.
+**Status:** early development, P01 persistence. No live AD collector, permission analysis, differential engine or dashboard is available yet. Synthetic identifiers are not observed AD GUIDs. Synthetic membership relationships, declared collection coverage and SQL-trigger revision sealing are supported. Live collection metadata and full evidence integrity auditing remain pending.
 
 ## Quickstart
 
@@ -40,20 +40,22 @@ cashewf --workspace demo.sqlite3 snapshots list
 
 Use a fresh filename for initialization. Existing prototype databases migrate automatically when opened; back them up before upgrading. Only synthetic fixtures are supported at present.
 
+Import `examples/membership.json` for a synthetic membership observation. Schema v3 upgrades existing workspaces on open; back up first. Coverage describes the fixture declaration, not verified live collection.
+
 ### Tests
 
 ```bash
 python -m unittest discover -s tests/unit -v
 ```
 
-The P01 relational build passed 14 tests in the development environment and on the maintainer's Linux environment (Python 3.14). Hosted CI and the full distribution compatibility matrix remain unverified.
+The schema v3 increment passed 16 tests in the development environment; maintainer verification is pending. The previous 14-test build passed on Python 3.14. Hosted CI and the full distribution compatibility matrix remain unverified.
 
 ## Roadmap
 
 | Phase | Status |
 | --- | --- |
 | P00 Foundation | Core verified |
-| P01 Persistence and fixtures | Relational increment verified; remaining contracts pending |
+| P01 Persistence and fixtures | Schema v3 increment; maintainer verification pending |
 | P02 Identity and analysis | Planned |
 | P03 Differential assessment | Planned |
 | P04 CLI | Planned |

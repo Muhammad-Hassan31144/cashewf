@@ -60,8 +60,10 @@ def _migrate(db):
                 for action in ('UPDATE','DELETE'):
                     db.execute(f"CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT, 'immutable'); END")
             db.execute('PRAGMA user_version=2')
-        elif version != 2:
+        elif version not in (2, 3):
             raise ValueError('unsupported schema')
+        if version in (1, 2):
+            _upgrade_v3(db)
         db.commit()
     except BaseException:
         db.rollback()
@@ -79,7 +81,10 @@ def connect(path):
         raise
 
 def validate(data):
-    if type(data) is not dict or set(data) != {'schema_version','domain','objects'} or type(data['schema_version']) is not int or data['schema_version'] != 1:
+    if type(data) is not dict or type(data.get('schema_version')) is not int or data['schema_version'] not in (1,2):
+        raise ValueError('invalid fixture')
+    expected = {'schema_version','domain','objects'} | ({'relationships','collection'} if data['schema_version']==2 else set())
+    if set(data) != expected:
         raise ValueError('invalid fixture')
     if data['domain'] != 'demo.invalid' or type(data['objects']) is not list or len(data['objects']) > 10000:
         raise ValueError('invalid synthetic domain or objects')
@@ -88,6 +93,8 @@ def validate(data):
         if type(obj) is not dict or set(obj) != {'id','name','type'} or any(type(v) is not str or not v or len(v)>256 for v in obj.values()) or obj['type'] not in {'user','group','computer','ou'} or obj['id'] in seen:
             raise ValueError('invalid object')
         seen.add(obj['id'])
+    if data['schema_version']==2:
+        _validate_context(data, seen)
     return json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 def import_fixture(path, fixture):
@@ -106,8 +113,54 @@ def import_fixture(path, fixture):
         cursor = db.execute('INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,payload,'demo.invalid','synthetic_fixture'))
         if cursor.rowcount:
             _normalize(db,key,payload)
+            _context(db,key,payload)
     return key
 
 def snapshots(path):
     with closing(connect(path)) as db:
         return [row[0] for row in db.execute('SELECT id FROM directory_revisions ORDER BY id')]
+
+
+def _validate_context(data, seen):
+    c = data['collection']
+    if type(c) is not dict or set(c) != {'coverage'} or c['coverage'] not in ('partial','unknown','complete'):
+        raise ValueError('invalid collection')
+    rel = data['relationships']
+    if type(rel) is not list or len(rel)>50000:
+        raise ValueError('invalid relationships')
+    groups = {o['id'] for o in data['objects'] if o['type']=='group'}
+    pairs = set()
+    for r in rel:
+        if type(r) is not dict or set(r) != {'source','target','type'} or any(type(v) is not str for v in r.values()):
+            raise ValueError('invalid relationship')
+        pair = (r['source'],r['target'])
+        if r['type']!='member_of' or pair[0] not in seen or pair[1] not in groups or pair in pairs:
+            raise ValueError('invalid membership')
+        pairs.add(pair)
+
+
+def _context(db,key,payload):
+    data=json.loads(payload)
+    db.execute('INSERT INTO collection_context VALUES (?,?)',(key,data.get('collection',{}).get('coverage','unknown')))
+    for r in data.get('relationships',[]):
+        source,target=(str(uuid.uuid5(uuid.NAMESPACE_DNS,data['domain']+':'+r[k])) for k in ('source','target'))
+        eid=hashlib.sha256((key+':member_of:'+source+':'+target).encode()).hexdigest()
+        db.execute('INSERT INTO evidence_records VALUES (?,?,?,?,?,?)',(key,eid,'synthetic_fixture',json.dumps(r,sort_keys=True,separators=(',',':')),None,'unknown'))
+        db.execute('INSERT INTO relationships VALUES (?,?,?,?,?)',(key,source,target,'member_of',eid))
+    db.execute('INSERT INTO revision_seals VALUES (?)',(key,))
+
+
+def _upgrade_v3(db):
+    db.execute("CREATE TABLE collection_context (dir_id TEXT PRIMARY KEY REFERENCES directory_revisions(id), coverage TEXT NOT NULL CHECK(coverage IN ('complete','partial','unknown')))")
+    db.execute("CREATE TABLE relationships (dir_id TEXT NOT NULL, source_id TEXT NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind='member_of'), evidence_id TEXT NOT NULL, PRIMARY KEY(dir_id,source_id,target_id,kind), FOREIGN KEY(dir_id,source_id) REFERENCES ad_objects(dir_id,object_id), FOREIGN KEY(dir_id,target_id) REFERENCES ad_objects(dir_id,object_id), FOREIGN KEY(dir_id,evidence_id) REFERENCES evidence_records(dir_id,id))")
+    db.execute('CREATE TABLE revision_seals (dir_id TEXT PRIMARY KEY REFERENCES directory_revisions(id))')
+    for key,payload in db.execute('SELECT id,payload FROM directory_revisions').fetchall():
+        if hashlib.sha256(payload.encode()).hexdigest()!=key or validate(json.loads(payload))!=payload:
+            raise ValueError('invalid revision')
+        _context(db,key,payload)
+    for table in ('collection_context','relationships','revision_seals'):
+        for action in ('UPDATE','DELETE'):
+            db.execute(f"CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'immutable'); END")
+    for table in ('collection_context','relationships','ad_objects','evidence_records'):
+        db.execute(f"CREATE TRIGGER {table}_sealed BEFORE INSERT ON {table} WHEN EXISTS (SELECT 1 FROM revision_seals WHERE dir_id=NEW.dir_id) BEGIN SELECT RAISE(ABORT,'sealed'); END")
+    db.execute('PRAGMA user_version=3')

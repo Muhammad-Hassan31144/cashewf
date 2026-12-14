@@ -26,7 +26,7 @@ class RelationalTests(unittest.TestCase):
         key = self.legacy()
         self.assertEqual(workspace.snapshots(self.path),[key])
         with closing(workspace.connect(self.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],2)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],3)
             self.assertEqual(db.execute('SELECT count(*) FROM ad_objects').fetchone()[0],2)
             self.assertEqual(db.execute('SELECT count(*) FROM evidence_records').fetchone()[0],2)
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
