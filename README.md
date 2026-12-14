@@ -105,3 +105,13 @@ cashewf --workspace test-p01.sqlite3 diff "$BEFORE_RUN" "$AFTER_RUN"
 ```
 
 Compares observed edges independently per identity. Same-revision selection changes are labeled newly/no longer relevant; across revisions new observations are not proof of newly created edges, and missing observations are not proof of removal. Mixed revision and selection changes are conservatively marked not comparable for unmatched identities. No effective permission or directory-wide change claims. Local regression suite: 21 tests passed.
+
+### Compare directory revisions (P03.2)
+
+```bash
+BEFORE=$(cashewf --workspace test-p01.sqlite3 import examples/membership.json)
+AFTER=$(cashewf --workspace test-p01.sqlite3 import examples/membership-after.json)
+cashewf --workspace test-p01.sqlite3 directory-diff "$BEFORE" "$AFTER"
+```
+
+Compares stable synthetic object IDs, normalized attributes and observed membership edges independently of identity selection. Reports before/after evidence references, coverage assertions and status counts. Missing observations never establish removal, even when a fixture asserts complete coverage. Local regression suite: 23 tests passed. Live collection and effective authorization remain unimplemented.

@@ -1,0 +1,1 @@
+{"schema_version":2,"domain":"demo.invalid","objects":[{"id":"demo-1","name":"Renamed User","type":"user"},{"id":"demo-2","name":"Example Group","type":"group"},{"id":"demo-3","name":"New Group","type":"group"}],"relationships":[{"source":"demo-1","target":"demo-3","type":"member_of"}],"collection":{"coverage":"partial"}}
