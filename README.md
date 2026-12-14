@@ -83,6 +83,8 @@ cashewf --workspace board.sqlite3 export RUN_ID
 
 Use the IDs returned by the preceding commands. The original `analyze` and `runs list` commands still work for legacy membership runs. To create a versioned run for an existing selection, use `run IDENTITY_SET_ID`. The `identity add` and `identity remove` commands take an existing selection ID and a fixture ID or live object GUID, then return a new immutable selection ID.
 
+The `run` command saves membership results and findings in one transaction. If a run is interrupted, repeat the same command. Cashewf reuses the original run ID and timestamp if the transaction already completed.
+
 Use `ruleset save --critical OBJECT_GUID` to record a workspace-local critical asset classification. Pass the returned revision ID to `run IDENTITY_SET_ID --ruleset RULESET_ID`. Compare two versioned runs with `diff BASE_RUN TARGET_RUN`. Differences can reflect the directory observations, the assessed identities, or the ruleset. Comparisons report when multiple input dimensions change or observation scopes differ.
 
 Permission evidence review uses direct synthetic allow or deny records for the selected principal. It preserves conflicting records and reports their effective access as unknown. The graph uses observed membership edges only and displays up to 100 edges for the selected identity.

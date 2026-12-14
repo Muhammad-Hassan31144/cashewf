@@ -104,19 +104,17 @@ def _permission_findings(
 
 def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET) -> str:
     rule = _rule(path, rule_id)
-    legacy = history.analyze(path, selection)
-    run = history.load(path, 'run', legacy)
-    revision = history.load(path, 'set', selection)['revision']
+    identity_set = history.load(path, 'set', selection)
+    revision = identity_set['revision']
+    run = history.prepare_membership(path, selection, identity_set)
     findings = _findings(run['results'], rule['critical_asset_ids'])
     findings.extend(_permission_findings(path, revision, run['results'], rule['critical_asset_ids']))
     payload = {
         'schema_version': 1, 'dir_id': revision, 'identity_id': selection,
-        'ruleset_id': rule_id, 'trigger': 'manual', 'membership_run': legacy,
+        'ruleset_id': rule_id, 'trigger': 'manual',
         'findings': sorted(findings, key=lambda finding: finding['fingerprint']),
     }
-    # The existing history store hashes content. Persist the first timestamp
-    # atomically under a unique input key, so retries preserve run identity.
-    return history.save_once(path, 'analysis', [revision, selection, rule_id], payload)
+    return history.save_once(path, 'analysis', [revision, selection, rule_id], payload, membership=run)
 
 
 def run_summary(path: PathLike, run_id: str) -> dict:
