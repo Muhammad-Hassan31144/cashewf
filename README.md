@@ -98,6 +98,21 @@ cashewf --workspace board.sqlite3 serve
 
 Open the session URL printed in the terminal. The server listens only on IPv4 loopback. The local API uses the per-launch token and validates Host and Origin. Reloading the page after the token has been removed from the address bar requires reopening the printed session URL. Build the dashboard before packaging to include its static assets in the wheel.
 
+## Build an offline preview
+
+Use a fresh checkout to build a wheel with the dashboard and a source archive with the frontend source, lockfile, and public examples.
+
+```bash
+npm ci --prefix web
+npm run build --prefix web
+python -m pip install build
+python -m build
+python -m pip install --no-deps dist/*.whl
+cashewf doctor --json
+```
+
+Run the installed `cashewf demo`, `audit`, and `serve` commands from a clean directory with a fresh workspace. A build performed without the frontend step supports the offline CLI. The packaged dashboard preview is suitable for offline review while live AD validation is pending.
+
 ## Experimental AD login and collection
 
 Install the optional provider and run these commands from a terminal in an authorized single-domain lab.
