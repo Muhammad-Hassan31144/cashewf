@@ -24,8 +24,8 @@ OTHER_GUID = '30112233-4455-6677-8899-aabbccddeeff'
 GROUP = 'CN=Example,' + BASE
 
 
-def observation(user='Ada', guid=ACCOUNT_GUID, domain_guid=DOMAIN_GUID, second=0,
-                forest=None, group=False, reported_upn=None):
+def directory(user='Ada', guid=ACCOUNT_GUID, domain_guid=DOMAIN_GUID,
+              forest=None, group=False, reported_upn=None):
     connection = Mock(bound=True)
     connection.bind.return_value = True
 
@@ -54,6 +54,11 @@ def observation(user='Ada', guid=ACCOUNT_GUID, domain_guid=DOMAIN_GUID, second=0
         return True
 
     connection.search.side_effect = search
+    return connection
+
+
+def observation(user='Ada', guid=ACCOUNT_GUID, domain_guid=DOMAIN_GUID, second=0, **options):
+    connection = directory(user, guid, domain_guid, **options)
     try:
         return read_observations(DOMAIN, DOMAIN, user, 'test-only', [GROUP], account_scan=True,
                                  provider=lambda: connection, clock=lambda: f'2026-01-01T01:02:{second:02}+00:00')
@@ -84,6 +89,55 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(discovery.collections(self.path), [])
         self.serve.assert_called_with(self.path, open_browser=True)
+
+    def test_controller_override_uses_one_bind_and_one_review(self):
+        conn = directory()
+        host = 'dc.lab.test'
+
+        def read(controller, domain, user, password, dns, **kwargs):
+            self.assertEqual((controller, domain, user), (host, DOMAIN, 'Ada'))
+            return read_observations(controller, domain, user, password, dns, provider=lambda: conn, **kwargs)
+
+        with patch('cashewf.cli.main._password', return_value='test-only') as prompt, patch(
+            'cashewf.cli.main.read_observations', side_effect=read
+        ), patch('cashewf.identities.history.review', wraps=discovery.history.review) as review:
+            self.assertEqual(main(['-d', DOMAIN, '-u', 'Ada', '--dc', host]), 0, self.err.getvalue())
+        prompt.assert_called_once()
+        conn.bind.assert_called_once()
+        conn.unbind.assert_called_once()
+        review.assert_called_once()
+        scan, = discovery.collections(self.path)
+        self.assertEqual((scan['domain_key'], scan['identity_guid']), (DOMAIN_GUID, ACCOUNT_GUID))
+        run, = discovery.list_runs(self.path, scan['id'])
+        self.assertEqual(run['trigger'], 'scan')
+        self.serve.assert_called_once_with(self.path, open_browser=True)
+
+    def test_search_and_runs_are_scoped_to_one_scan(self):
+        first = discovery.save_scan(workspace.managed_path(), observation(group=True))
+        discovery.save_scan(self.path, observation('Lin', OTHER_GUID))
+        later, earlier = discovery.collections(self.path)
+        self.assertEqual([run['id'] for run in discovery.list_runs(self.path, earlier['id'])], [first])
+        for query in ('Example', 'GROUP', 'cn=exa', '40112233'):
+            with self.subTest(query=query):
+                page = discovery.objects(self.path, earlier['id'], 0, 25, query)
+                self.assertEqual([item['dn'] for item in page['items']], [GROUP])
+                self.assertEqual(discovery.objects(self.path, later['id'], 0, 25, query)['total'], 0)
+        self.assertTrue(audit(self.path)['ok'])
+
+    def test_literal_unicode_search_filters_before_pagination(self):
+        main([])
+        fixture = dict(schema_version=1, domain='demo.invalid', objects=[
+            dict(id=str(i), name=f'Example {i:02}', type='user') for i in range(40)
+        ])
+        fixture['objects'][-1]['name'] = 'Straße_100%'
+        revision = workspace.import_payload(self.path, workspace.validate(fixture))
+        for query in ('STRASSE', '%', '_', '  strasse_100%  '):
+            page = discovery.objects(self.path, revision, 0, 5, query)
+            self.assertEqual(page['total'], 1)
+            self.assertEqual(page['items'][0]['name'], 'Straße_100%')
+        page = discovery.objects(self.path, revision, 25, 25, 'example')
+        self.assertEqual((page['total'], len(page['items'])), (39, 14))
+        self.assertEqual(discovery.objects(self.path, revision, 0, 25, "' OR 1=1 --")['total'], 0)
 
     def test_scan_shortcut_saves_observations_and_domain_bound_trust_evidence(self):
         evidence = self.root / 'trusts.json'

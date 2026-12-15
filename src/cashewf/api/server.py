@@ -28,8 +28,8 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
     if any(len(values) != 1 for values in query.values()):
         raise ValueError('repeated query parameter')
     allowed = {
-        '/api/runs': (), '/api/collections': (),
-        '/api/objects': ('revision', 'offset', 'limit'),
+        '/api/runs': ('revision',), '/api/collections': (),
+        '/api/objects': ('revision', 'offset', 'limit', 'q'),
         '/api/observations': ('before', 'after', 'offset', 'limit'),
         '/api/identities': ('run',), '/api/findings': ('run', 'origin', 'offset', 'limit', 'status'),
         '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit'),
@@ -42,13 +42,14 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
     params = {key: values[0] for key, values in query.items()}
     match route:
         case '/api/runs':
-            return {'items': discovery.list_runs(workspace)}
+            revision = _id(params['revision']) if 'revision' in params else None
+            return {'items': discovery.list_runs(workspace, revision)}
         case '/api/collections':
             return {'items': discovery.collections(workspace)}
         case '/api/objects':
             return discovery.objects(
                 workspace, _id(params.get('revision', '')), int(params.get('offset', 0)),
-                int(params.get('limit', discovery.LIMIT)),
+                int(params.get('limit', discovery.LIMIT)), params.get('q', ''),
             )
         case '/api/observations':
             return discovery.observations(

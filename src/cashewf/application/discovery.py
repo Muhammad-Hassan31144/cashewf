@@ -8,7 +8,7 @@ import uuid
 from cashewf.diff.membership import compare
 from cashewf.diff.directory import compare_directory
 from cashewf.identities import history
-from cashewf.storage.workspace import connect, connection, insert_revision, validate_live
+from cashewf.storage.workspace import connect, connection, init, insert_revision, validate_live
 
 PathLike = str | Path
 DEFAULT_RULESET = 'offline-v1'
@@ -106,6 +106,10 @@ def _permission_findings(
 def save_scan(path: PathLike, data: dict) -> str:
     """Publish an observation, its collecting identity and analysis together."""
     payload = validate_live(data)
+    if data['schema_version'] != 2:
+        raise ValueError('scan requires domain and account GUIDs')
+    if not Path(path).exists():
+        init(path)
     with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
         revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base')
@@ -133,8 +137,12 @@ def run_summary(path: PathLike, run_id: str) -> dict:
     return {'id': run_id, **{field: value for field, value in run.items() if field != 'findings'}}
 
 
-def list_runs(path: PathLike) -> list[dict]:
-    runs = [run_summary(path, run_id) for run_id in history.load_once(path, 'analysis')]
+def list_runs(path: PathLike, revision: str | None = None) -> list[dict]:
+    with connection(path) as db:
+        keys = history.load_once(db, 'analysis', revision=revision)
+        runs = [run_summary(db, key) for key in keys]
+        if revision and any(run['dir_id'] != revision for run in runs):
+            raise ValueError('inconsistent analysis index')
     return sorted(runs, key=lambda run: (run['created_at'], run['id']), reverse=True)
 
 
@@ -198,7 +206,8 @@ def export_run(path: PathLike, run_id: str) -> dict:
 def collections(path: PathLike) -> list[dict]:
     with closing(connect(path)) as db:
         rows = db.execute(
-            'SELECT d.id,d.domain_id,d.source,c.coverage,d.payload FROM directory_revisions d '
+            "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END "
+            'FROM directory_revisions d '
             'JOIN collection_context c ON d.id=c.dir_id ORDER BY d.rowid DESC'
         ).fetchall()
     collections = []
@@ -219,16 +228,28 @@ def collections(path: PathLike) -> list[dict]:
     return collections
 
 
-def objects(path: PathLike, revision: str, offset: int, limit: int) -> dict:
+def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '') -> dict:
+    """Search only the stored objects of one scan, before applying pagination."""
     if not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= LIMIT:
         raise ValueError('invalid page')
+    if len(q) > 256 or '\x00' in q:
+        raise ValueError('invalid search')
+    query = q.strip().casefold()
     with closing(connect(path)) as db:
         if not db.execute('SELECT 1 FROM directory_revisions WHERE id=?', (revision,)).fetchone():
             raise ValueError('unknown observation')
-        total = db.execute('SELECT count(*) FROM ad_objects WHERE dir_id=?', (revision,)).fetchone()[0]
+        where = ' FROM ad_objects WHERE dir_id=?'
+        params = [revision]
+        if query:
+            # SQLite NOCASE is ASCII-only. instr treats % and _ as literal characters.
+            db.create_function('casefold', 1, str.casefold, deterministic=True)
+            where += (" AND (instr(casefold(name),?) OR instr(type,?) OR instr(object_id,?)"
+                      " OR instr(casefold(coalesce(dn,'')),?))")
+            params.extend([query] * 4)
+        total = db.execute('SELECT count(*)' + where, params).fetchone()[0]
         rows = db.execute(
-            'SELECT object_id,name,type,dn FROM ad_objects WHERE dir_id=? '
-            'ORDER BY name COLLATE NOCASE,object_id LIMIT ? OFFSET ?', (revision, limit, offset)
+            'SELECT object_id,name,type,dn' + where + ' ORDER BY name COLLATE NOCASE,object_id LIMIT ? OFFSET ?',
+            (*params, limit, offset),
         )
         items = [dict(id=key, name=name, type=kind, dn=dn) for key, name, kind, dn in rows]
     return dict(items=items, total=total, offset=offset, limit=limit)

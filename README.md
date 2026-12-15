@@ -11,14 +11,11 @@ Cashewf (pronounced Kashif, Arabic: كاشف, discoverer) is a Linux-native, rea
 
 **Development preview.** Open the dashboard with `cashewf`. Run `cashewf demo` first to try it with synthetic data. The experimental AD workflow records account and object metadata. It has yet to be validated against a real domain. Live scans lack membership and permission evidence, so an empty findings list leaves access unknown.
 
-## Current capabilities
-
-- Validate and import synthetic fixtures into a local SQLite workspace. Identical imports reuse the same revision ID.
-- Review direct and nested membership observations for selected users or computers, with evidence IDs, coverage and cycle detection.
-- Save immutable identity sets and membership analysis runs. Repeated analysis of the same selection reuses its run ID.
-- Compare membership runs or directory revisions, save comparison results and audit the workspace for consistency.
-- Authenticate over LDAPS and read explicitly named objects with the optional AD provider.
-- Inspect findings, compare runs and view the observed membership graph in the local Discovery Board.
+| Command | What happens |
+| --- | --- |
+| `cashewf` | Open saved observations in the local browser. No AD connection is made. |
+| `cashewf -d DOMAIN -u USER` | Prompt once, authenticate over LDAPS, read authorized metadata, save the observation and analysis, and open the dashboard. |
+| `cashewf -d DOMAIN -u USER --dc HOST` | Use the specified in-domain controller hostname for the same workflow. |
 
 ## Install on Linux
 
@@ -38,7 +35,7 @@ cashewf doctor
 cashewf --help
 ```
 
-Check that the help lists `demo`, `run`, `findings`, `serve` and `collect`. Older checkouts have fewer commands. `doctor` checks Linux, Python and SQLite locally. It does not connect to AD.
+`doctor` checks Linux, Python and SQLite locally. It does not connect to AD.
 
 ## Open the dashboard
 
@@ -48,15 +45,20 @@ For an **authorized** scan, use the form `cashewf -d DOMAIN -u USER`. For exampl
 
 The shortcut verifies the domain naming context, reads the domain and signed-in account GUIDs, and records the forest root if reported. It reads only the account and domain metadata by default. Use `--object-dn` for up to 19 additional explicitly authorized objects. Cashewf closes the connection, saves the observations and analysis together, and opens the browser. If the browser cannot start, use the private session URL printed in the terminal. Press Ctrl+C to stop the local server.
 
-- **Objects** shows observed names, types and distinguished names. Expand a name for its identifier.
-- **History** shows scans for the selected domain and collecting account. A new account or domain appears automatically. Matching GUIDs reuse the same selection across scans. Older observations without a domain GUID stay separate.
+- **Objects** searches all pages of the selected scan by name, type, distinguished name or object ID. Matching is case-insensitive and treats `%` and `_` literally. Expand a name for its identifier. Searches run locally and are never saved. Switching scans clears the search.
+- **History** shows scans for the selected domain and collecting account. Use **All identities** to see other accounts, then click a scan to open its objects. A new account or domain appears automatically. Matching GUIDs reuse the same selection across scans. Older observations without a domain GUID stay separate.
 - **Compare** lets you select two scans of one domain by time and account. Differences across identities or scopes are labeled as visibility differences. A missing object never establishes deletion.
 - **Relationships** shows recorded forest and trust evidence. Similar DNS names establish no relationship. For pre-existing trust evidence, pass `--trust-evidence FILE` with a JSON object such as `{"domain_guid":"10112233-4455-6677-8899-aabbccddeeff","trusts":[{"target":"other.test","direction":"inbound"}]}`. Use the actual GUID shown under **Scan details**. The file must match the scanned domain. These records are operator-supplied and displayed separately from directory observations. No trusts are enumerated automatically.
 - **Findings** links each result to its evidence. The [offline examples](#examples) include membership and permission findings.
 
 ## Examples
 
-For a quick look, run `cashewf --workspace quickstart.sqlite3 demo` and then `cashewf --workspace quickstart.sqlite3 runs list --findings`.
+For an offline walkthrough, run `cashewf demo` and then `cashewf`. Select `demo.invalid`, open **Objects**, and search for `group`. Clear the search and open **Findings** to inspect the saved evidence.
+
+<details>
+<summary>Compatibility examples for existing CLI workflows</summary>
+
+The primary commands handle initialization, authentication, collection and registration. Existing scripts can still use `init`, `login`, `collect` and `serve` independently. Manual identity sets, advanced rulesets, evidence sealing and saved comparison history are frozen. Existing records and integrity checks remain in place. The dashboard compares scans on demand without saving comparison records.
 
 For the full walkthrough, run the blocks below in order in one Bash session from the repository root with the virtual environment active. The Python snippets read IDs from JSON so you can paste the commands without editing them. Start with a fresh workspace filename. Back up older workspaces before opening them because schema v1 and v2 databases migrate to v3 automatically.
 
@@ -152,11 +154,13 @@ Use `directory-diff` with revision IDs and `diff` with two run IDs of the same k
 
 After the installation steps above, open the example database with `cashewf --workspace "$DB"`. Choose the first synthetic scan in **History**.
 
-- In **Findings**, expand **Analysis details** to select the original demo run, filter by **Unknown**, and open the permission finding.
-- In **Compare**, select the two synthetic scans to review object differences. Scans with multiple analyses also offer a comparison of runs.
+- In **Findings**, select the original demo run from **Analysis run**, filter by **Unknown**, and open the permission finding.
+- In **Compare**, select the two synthetic scans to review object differences.
 - In **Relationships**, choose Example User. The graph displays up to 100 observed membership edges.
 
 The server listens on IPv4 loopback. Keep the printed URL private because it includes the session token. Reopen that URL to reload the board. Press Ctrl+C in the terminal to stop the server.
+
+</details>
 
 ## Build an offline preview
 

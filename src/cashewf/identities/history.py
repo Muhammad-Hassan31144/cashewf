@@ -1,4 +1,4 @@
-"""Immutable, content-addressed synthetic identity sets and analysis history."""
+"""Immutable identity selections and analysis history."""
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -90,17 +90,23 @@ def has_once(db: sqlite3.Connection, kind: str, key: str) -> bool:
     ).fetchone() is not None
 
 
-def load_once(path: str | Path, kind: str, key: str | None = None) -> dict | list[str]:
+def load_once(path, kind: str, key: str | None = None, *, revision: str | None = None) -> dict | list[str]:
     with connection(path) as db:
-        if key is None:
-            if not _has_inputs(db):
-                return []
-            return [row[0] for row in db.execute(
-                'SELECT record_id FROM analysis_inputs WHERE kind=? ORDER BY record_id', (kind,)
-            )]
-        if not has_once(db, kind, key):
-            raise ValueError('unknown analysis run')
-    return load(path, kind, key)
+        if key is not None:
+            if not has_once(db, kind, key):
+                raise ValueError('unknown analysis run')
+            return _read_record(db, kind, key)
+        if revision is not None and not db.execute(
+            'SELECT 1 FROM directory_revisions WHERE id=?', (revision,)
+        ).fetchone():
+            raise ValueError('unknown observation')
+        if not _has_inputs(db):
+            return []
+        return [row[0] for row in db.execute(
+            "SELECT record_id FROM analysis_inputs WHERE kind=? "
+            "AND (? IS NULL OR json_extract(inputs, '$[0]')=?) ORDER BY record_id",
+            (kind, revision, revision),
+        )]
 
 
 def load(path, kind, key=None):
@@ -115,9 +121,17 @@ def load(path, kind, key=None):
 
 def register(path, revision, identities):
     identities = sorted(set(identities))
-    if not identities or len(identities)>100: raise ValueError('invalid identity set')
-    for identity in identities: review(path, revision, identity)
-    return save(path,'set',{'revision':revision,'identities':identities,'version':1})
+    if not 1 <= len(identities) <= 100:
+        raise ValueError('invalid identity set')
+    with connection(path) as db:
+        # Registration only verifies the selected principals. Analysis walks membership once.
+        count, = db.execute(
+            "SELECT count(*) FROM ad_objects WHERE dir_id=? AND type IN ('user','computer') "
+            "AND fixture_id IN (SELECT value FROM json_each(?))", (revision, encode(identities))
+        ).fetchone()
+        if count != len(identities):
+            raise ValueError('unknown or unsupported identity')
+        return _write(db, 'set', {'revision': revision, 'identities': identities, 'version': 1})
 
 
 def edit(path: str | Path, key: str, action: str, identity: str) -> str:

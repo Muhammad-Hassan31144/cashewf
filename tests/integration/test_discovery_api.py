@@ -44,6 +44,12 @@ class DiscoveryAPITests(unittest.TestCase):
         self.assertEqual(request(objects + '&offset=-1', auth)[0], 400)
         self.assertEqual(request(objects + '&limit=1', auth)[1]['items'],
                          discovery.objects(self.path, revision, 0, 1)['items'])
+        self.assertEqual(request(objects + '&q=EXAMPLE+USER', auth)[1]['total'], 1)
+        self.assertEqual(request(objects + '&q=one&q=two', auth)[0], 400)
+        self.assertEqual(request(objects + '&q=' + 'a' * 257, auth)[0], 400)
+        self.assertEqual(request(objects + '&q=%25', auth)[1]['total'], 0)
+        self.assertEqual(request('/api/runs?revision=bad', auth)[0], 400)
+        self.assertEqual(request(f'/api/runs?revision={revision}', auth)[1]['items'][0]['id'], run)
         compare = f'/api/observations?before={revision}&after={revision}'
         self.assertEqual(request(compare)[0], 401)
         self.assertEqual(request(compare + '&limit=101', auth)[0], 400)

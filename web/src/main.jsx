@@ -44,16 +44,6 @@ function Select({ label, value, onChange, choices, empty }) {
   </label>;
 }
 
-function Revision({ run }) {
-  return <dl className="revision">
-    <div><dt>Directory</dt><dd>{run.dir_id}</dd></div>
-    <div><dt>Identity set</dt><dd>{run.identity_id}</dd></div>
-    <div><dt>Ruleset</dt><dd>{run.ruleset_id}</dd></div>
-    <div><dt>Trigger</dt><dd>{run.trigger}</dd></div>
-    <div><dt>Created</dt><dd><time dateTime={run.created_at}>{run.created_at}</time></dd></div>
-  </dl>;
-}
-
 function Inspector({ run, finding }) {
   const record = useQuery(finding ? 'inspect' : null, { run, id: finding });
   return <aside className="panel">
@@ -113,11 +103,7 @@ function Discovery({ run, identities }) {
             <td>{item.status}</td>
           </tr>)}</tbody>
         </table>
-        {total > limit && <div className="actions">
-          <button disabled={!offset} onClick={() => setOffset(offset - limit)}>Previous</button>
-          <span>{offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
-          <button disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Next</button>
-        </div>}
+        <Pager total={total} offset={offset} setOffset={setOffset} />
       </> : <p>{origin || status ? 'No findings match these filters.' : 'This run has no findings.'}</p>}</Result>
     </section>
     <Inspector run={run} finding={finding} />
@@ -153,41 +139,6 @@ function RelationshipGraph({ run, identities }) {
   </section>;
 }
 
-function Compare({ runs }) {
-  const choices = runs.map((run, i) => ({
-    id: run.id, name: `#${runs.length - i} · ${new Date(run.created_at).toLocaleString()} · ${run.trigger}`,
-  }));
-  const [before, setBefore] = useState('');
-  const [after, setAfter] = useState('');
-  const [offset, setOffset] = useState(0);
-  const result = useQuery(before && after ? 'compare' : null, { before, after, offset, limit: 25 });
-  return <section className="panel">
-    <h2>Compare analysis runs</h2>
-    <div className="actions">
-      <Select label="Base run" value={before} onChange={(value) => { setBefore(value); setOffset(0); }}
-        choices={choices} empty="Choose a base run" />
-      <Select label="Target run" value={after} onChange={(value) => { setAfter(value); setOffset(0); }}
-        choices={choices} empty="Choose a target run" />
-    </div>
-    {before && after && <Result response={result}>{(diff) => <>
-      <p>Changed dimensions <strong>{diff.changed_dimensions.join(', ') || 'None'}</strong></p>
-      {diff.status === 'not_comparable' ? <p className="warning">{diff.reason}</p> : <>
-        {diff.changes.length ? <table>
-          <thead><tr><th scope="col">Finding</th><th scope="col">Change</th><th scope="col">Reason</th></tr></thead>
-          <tbody>{diff.changes.map((item) => <tr key={item.fingerprint}>
-            <td>{(item.after || item.before).summary}</td><td>{item.status.replaceAll('_', ' ')}</td>
-            <td>{item.reason}</td>
-          </tr>)}</tbody>
-        </table> : <p>No findings to compare.</p>}
-        {diff.total > 25 && <div className="actions">
-          <button disabled={!offset} onClick={() => setOffset(offset - 25)}>Previous</button>
-          <button disabled={offset + 25 >= diff.total} onClick={() => setOffset(offset + 25)}>Next</button>
-        </div>}
-      </>}
-    </>}</Result>}
-  </section>;
-}
-
 function Pager({ total, offset, setOffset }) {
   return total > 25 && <div className="actions">
     <button disabled={!offset} onClick={() => setOffset(offset - 25)}>Previous</button>
@@ -198,20 +149,33 @@ function Pager({ total, offset, setOffset }) {
 
 function Objects({ scan }) {
   const [offset, setOffset] = useState(0);
-  const response = useQuery('objects', { revision: scan.id, offset, limit: 25 });
+  const [search, setSearch] = useState('');
+  const q = search.trim();
+  const response = useQuery('objects', { revision: scan.id, offset, limit: 25, q });
+  function changeSearch(value) {
+    setSearch(value);
+    setOffset(0);
+  }
   return <section className="panel">
+    <div className="actions search" role="search">
+      <label>Search this scan
+        <input type="search" maxLength={256} value={search} placeholder="Name, type, DN or object ID"
+          onChange={(event) => changeSearch(event.target.value)} />
+      </label>
+      <button disabled={!search} onClick={() => changeSearch('')}>Clear</button>
+    </div>
     <Result response={response}>{({ items, total }) => <>
-      <h2>Directory objects · {total}</h2>
+      <h2 aria-live="polite">Directory objects · {total}</h2>
       {items.length ? <table>
         <thead><tr><th>Name</th><th>Type</th><th>Distinguished name</th></tr></thead>
         <tbody>{items.map((item) => <tr key={item.id}>
           <td><details><summary>{item.name}</summary><span className="identifier">{item.id}</span></details></td>
           <td>{item.type}</td><td>{item.dn ?? 'Unavailable'}</td>
         </tr>)}</tbody>
-      </table> : <p>No objects observed.</p>}
+      </table> : <p>{q ? 'No matching objects in this scan.' : 'No objects observed.'}</p>}
       <Pager total={total} offset={offset} setOffset={setOffset} />
     </>}</Result>
-    {!!scan.not_observed?.length && <details>
+    {!q && !!scan.not_observed?.length && <details>
       <summary>Requested but not observed · {scan.not_observed.length}</summary>
       <ul>{scan.not_observed.map((dn) => <li key={dn}>{dn}</li>)}</ul>
     </details>}
@@ -297,12 +261,26 @@ function choices(rows, key, label) {
   }));
 }
 
-function Workspace({ runs, collections }) {
+function Analysis({ runs, page }) {
+  const [selected, setSelected] = useState('');
+  const run = runs.find(({ id }) => id === selected) ?? runs[0];
+  const identities = useQuery(run ? 'identities' : null, { run: run?.id });
+  if (!run) return <p>No saved analysis for this scan.</p>;
+  return <>
+    {runs.length > 1 && <Select label="Analysis run" value={run.id} onChange={setSelected}
+      choices={runs.map((item, i) => ({ id: item.id, name: '#' + (runs.length - i) + ' · ' + item.created_at }))} />}
+    <Result response={identities}>{({ items }) => page === 'Findings'
+      ? <Discovery key={run.id} run={run.id} identities={items} />
+      : <RelationshipGraph key={run.id} run={run.id} identities={items} />}
+    </Result>
+  </>;
+}
+
+function Workspace({ collections }) {
   const [page, setPage] = useState('Objects');
   const [domain, setDomain] = useState(collections[0]?.domain_key);
   const [identity, setIdentity] = useState('');
   const [selected, setSelected] = useState('');
-  const [selectedRun, setSelectedRun] = useState('');
   const domains = choices(collections, 'domain_key', 'domain_id');
   const records = collections.filter((item) => item.domain_key === domain);
   const accounts = choices(records, 'identity_guid', 'identity_name');
@@ -314,10 +292,8 @@ function Workspace({ runs, collections }) {
   });
   const visible = scans.filter((item) => !identity || item.identity_guid === identity);
   const scan = visible.find(({ id }) => id === selected) ?? visible[0];
-  const analyses = runs.filter((item) => item.dir_id === scan?.id);
-  const run = analyses.find(({ id }) => id === selectedRun) ?? analyses[0];
-  const identities = useQuery(run && ['Findings', 'Relationships'].includes(page) ? 'identities' : null,
-    { run: run?.id });
+  const showAnalysis = scan && ['Findings', 'Relationships'].includes(page);
+  const runs = useQuery(showAnalysis ? 'runs' : null, { revision: scan?.id });
   return <>
     <header>
       <img src={logo} alt="" width="32" height="32" />
@@ -352,35 +328,20 @@ function Workspace({ runs, collections }) {
         </section>
         {page === 'Objects' && <Objects key={scan.id} scan={scan} />}
         {page === 'History' && <ScanHistory scans={visible} select={(id) => { setSelected(id); setPage('Objects'); }} />}
-        {page === 'Compare' && <>
-          <CompareScans key={scan.id} scans={scans} current={scan.id} />
-          {analyses.length > 1 && <Compare key={scan.id} runs={analyses} />}
-        </>}
+        {page === 'Compare' && <CompareScans key={scan.id} scans={scans} current={scan.id} />}
         {page === 'Relationships' && <DomainRelationships scan={scan} />}
-        {['Findings', 'Relationships'].includes(page) && (run ? <>
-          <details className="panel" open={analyses.length > 1}>
-            <summary>Analysis details</summary>
-            {analyses.length > 1 && <Select label="Analysis run" value={run.id} onChange={setSelectedRun}
-              choices={analyses.map((item, i) => ({ id: item.id, name: '#' + (analyses.length - i) + ' · ' + item.created_at }))} />}
-            <Revision run={run} />
-          </details>
-          <Result response={identities}>{({ items }) => page === 'Findings'
-            ? <Discovery key={run.id} run={run.id} identities={items} />
-            : <RelationshipGraph key={run.id} run={run.id} identities={items} />}
-          </Result>
-        </> : <p>No saved analysis for this scan.</p>)}
+        {showAnalysis && <Result response={runs}>{({ items }) =>
+          <Analysis key={scan.id} runs={items} page={page} />}
+        </Result>}
       </>}
     </main>
   </>;
 }
 
 function App() {
-  const runs = useQuery('runs');
   const collections = useQuery('collections');
   if (!session) return <main><h1>Cashewf</h1><p role="alert">Open the session URL printed by Cashewf.</p></main>;
-  return <Result response={collections}>{({ items }) =>
-    <Result response={runs}>{(data) => <Workspace runs={data.items} collections={items} />}</Result>
-  }</Result>;
+  return <Result response={collections}>{({ items }) => <Workspace collections={items} />}</Result>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

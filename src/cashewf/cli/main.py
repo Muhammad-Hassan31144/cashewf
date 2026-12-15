@@ -52,16 +52,20 @@ def _trust_evidence(path):
 
 
 def _dashboard(args) -> int:
-    if not files('cashewf.api').joinpath('ui/index.html').is_file():
+    path = Path(args.workspace)
+    open_browser = args.command is None
+    port = getattr(args, 'port', 0)
+    if not 0 <= port <= 65535:
+        raise CashewfError(ErrorCode.INPUT)
+    if open_browser and not files('cashewf.api').joinpath('ui/index.html').is_file():
         print('CSH-UI-001: Dashboard unavailable. Run npm ci --prefix web and npm run build --prefix web '
               'before installing Cashewf.', file=sys.stderr)
         return 1
-    path = Path(args.workspace)
-    if path.exists():
-        with closing(workspace.connect(path)):
-            pass
-    data = None
+
     if args.scan_domain:
+        if path.exists():
+            with closing(workspace.connect(path)):
+                pass  # Check the destination before requesting credentials.
         try:
             evidence = _trust_evidence(args.trust_evidence) if args.trust_evidence else None
             data = read_observations(
@@ -77,20 +81,27 @@ def _dashboard(args) -> int:
                 print('CSH-INPUT-001: Trust evidence belongs to a different domain. Scan discarded.', file=sys.stderr)
                 return 2
             data['trusts'] = evidence['trusts']
-    if not path.exists():
-        workspace.init(path)
-    if data:
         discovery.save_scan(path, data)
         print(f"Saved {len(data['objects'])} observed objects. Coverage is partial.")
-    serve(path, open_browser=True)
+    elif not path.exists():
+        workspace.init(path)
+
+    if open_browser:
+        serve(path, open_browser=True)
+    else:
+        serve(path, port)
     return 0
 
 
 def main(argv=None) -> int:
     debug = False
     try:
-        parser = Parser(prog="cashewf", allow_abbrev=False,
-                        description="Open the local dashboard. Supply -d and -u for an authorized read-only scan.")
+        parser = Parser(
+            prog="cashewf", allow_abbrev=False,
+            usage="cashewf\n       cashewf -d DOMAIN -u USER [--dc HOST]\n       cashewf COMMAND [options]",
+            description="Open the local dashboard, or sign in once for an authorized read-only scan.",
+            epilog="Use cashewf COMMAND --help for individual commands. See README.md for legacy workflows.",
+        )
         parser.add_argument("--version", action="version", version=__version__)
         parser.add_argument("--debug", action="store_true")
         parser.add_argument("--workspace", help="Override the managed SQLite database")
@@ -100,7 +111,8 @@ def main(argv=None) -> int:
         parser.add_argument("--object-dn", dest="scan_dns", action="append", default=[], metavar="DN",
                             help="Additional authorized object, repeat up to 19 times")
         parser.add_argument("--trust-evidence", metavar="FILE", help="Attach supplied trust records to this scan")
-        sub = parser.add_subparsers(dest="command")
+        sub = parser.add_subparsers(dest="command", metavar="COMMAND",
+                                    help="demo (offline sample), doctor (local checks), serve (headless dashboard)")
         check = sub.add_parser("doctor")
         check.add_argument("--json", action="store_true")
         sub.add_parser("init")
@@ -191,7 +203,7 @@ def main(argv=None) -> int:
                 raise CashewfError(ErrorCode.INPUT)
         if args.command not in ("login", "doctor") and args.workspace is None:
             args.workspace = workspace.managed_path()
-        if args.command is None:
+        if args.command in (None, "serve"):
             return _dashboard(args)
         if args.command == "login":
             result = login(args.dc, args.username, _password())
@@ -233,10 +245,6 @@ def main(argv=None) -> int:
                 print(json.dumps(discovery.evidence(args.workspace, args.revision, args.id), sort_keys=True))
             elif args.command == "export":
                 print(json.dumps(discovery.export_run(args.workspace, args.run), sort_keys=True))
-            elif args.command == "serve":
-                if not 0 <= args.port <= 65535:
-                    raise CashewfError(ErrorCode.INPUT)
-                serve(args.workspace, args.port)
             elif args.command == "audit":
                 result = audit(args.workspace)
                 print(json.dumps(result, sort_keys=True))
@@ -251,14 +259,12 @@ def main(argv=None) -> int:
                 print(workspace.import_fixture(args.workspace, args.file))
             elif args.command == "membership":
                 print(json.dumps(review(args.workspace, args.revision, args.identity), sort_keys=True))
-            elif args.command == "identity-set":
+            elif args.command in ("identity-set", "identity"):
                 if args.action == "register":
-                    print(history.register(args.workspace,args.revision,args.identities))
-                else:
-                    print(json.dumps(history.load(args.workspace,"set")))
-            elif args.command == "identity":
-                if args.action == "list":
-                    print(json.dumps(history.load(args.workspace, "set", args.identity_set), sort_keys=True))
+                    print(history.register(args.workspace, args.revision, args.identities))
+                elif args.action == "list":
+                    print(json.dumps(history.load(args.workspace, "set", getattr(args, "identity_set", None)),
+                                     sort_keys=True))
                 else:
                     print(history.edit(args.workspace, args.identity_set, args.action, args.identity))
             elif args.command == "analyze":
@@ -277,7 +283,7 @@ def main(argv=None) -> int:
                     except ValueError:
                         run = history.load(args.workspace, "run", args.id)
                     print(json.dumps(run, sort_keys=True))
-            else:
+            elif args.command == "snapshots":
                 print(json.dumps(workspace.snapshots(args.workspace)))
             return 0
         result = doctor()
