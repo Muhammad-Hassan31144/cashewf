@@ -1,8 +1,12 @@
-"""Read explicitly selected AD objects over the authenticated LDAPS connection."""
+"""Read explicitly authorized AD objects over the authenticated LDAPS connection."""
 from collections.abc import Callable
 from datetime import UTC, datetime
-import re
+import ipaddress
+import os
 from pathlib import Path
+import re
+import socket
+import struct
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +15,36 @@ from cashewf.storage import workspace
 
 DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.IGNORECASE | re.ASCII)
 RDN = re.compile(r'(?:CN|OU)=[^,=+;<>"\\\x00-\x1f\x7f]{1,256}', re.IGNORECASE)
-TYPES = ('computer', 'group', 'organizationalunit', 'user')
+TYPES = ('computer', 'container', 'group', 'organizationalunit', 'user')
+GPO_CLASS = 'grouppolicycontainer'
+GPLINK = re.compile(r'LDAP://([^;]+);', re.IGNORECASE)
+POLICY_CN = re.compile(r'CN=(\{[^}]+\})', re.IGNORECASE)
+UPN = re.compile(r'[^@\s*()\\\x00]+@[^@\s*()\\\x00]+')
+SID_VALUE = re.compile(r'S-\d+-\d+(?:-\d+)+')
+PAGED = '1.2.840.113556.1.4.319'
+SD_FLAGS = '1.2.840.113556.1.4.801'
+INVENTORY_FILTER = (
+    '(|(objectClass=user)(objectClass=group)(objectClass=computer)'
+    '(objectClass=organizationalUnit)(objectClass=container)'
+    '(objectClass=groupPolicyContainer)(objectClass=domainDNS)(objectClass=builtinDomain))'
+)
+INVENTORY_ATTRIBUTES = [
+    'objectGUID', 'objectClass', 'name', 'distinguishedName', 'objectSid',
+    'sAMAccountName', 'userPrincipalName', 'member', 'memberOf', 'primaryGroupID',
+    'gPLink', 'gPCFileSysPath', 'displayName',
+]
+TRUST_ATTRIBUTES = ['trustPartner', 'trustDirection', 'trustType', 'trustAttributes']
+DIRECTIONS = {1: 'inbound', 2: 'outbound', 3: 'bidirectional'}
+# Access-mask bits worth naming in evidence. Unnamed bits stay in the mask.
+RIGHTS = (
+    (0x10000000, 'GenericAll'), (0x40000000, 'GenericWrite'),
+    (0x80000000, 'GenericRead'), (0x20000000, 'GenericExecute'),
+    (0x00040000, 'WriteDacl'), (0x00080000, 'WriteOwner'),
+    (0x00010000, 'Delete'), (0x00020000, 'ReadControl'),
+    (0x00000010, 'ReadProperty'), (0x00000020, 'WriteProperty'),
+    (0x00000100, 'ExtendedRight'), (0x00000004, 'ListChildren'),
+)
+KNOWN_RIGHTS = sum(bit for bit, _ in RIGHTS)
 
 
 class CollectionError(Exception):
@@ -24,15 +57,40 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _base(domain: str) -> str:
+    return ','.join(f'DC={label}' for label in domain.split('.'))
+
+
+def _principal(principal: str, domain: str) -> str:
+    if '@' not in principal:
+        principal = f'{principal}@{domain}'
+    if not UPN.fullmatch(principal) or principal.split('@')[1].casefold() != domain.casefold():
+        raise ValueError('invalid login')
+    return principal
+
+
+def _controller_host(host: str, domain: str) -> str:
+    """Accept an in-domain controller hostname or an explicit IP override."""
+    if host.casefold() == domain.casefold():
+        # The domain hostname is a valid controller target when it resolves.
+        return host
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    if (not host.casefold().endswith('.' + domain.casefold())
+            or not all(DNS_LABEL.fullmatch(label) for label in host.split('.'))):
+        raise ValueError('controller must be a hostname in the selected domain or an IP address')
+    return host
+
+
 def _scope(host: str, domain: str, dns: list[str], *, account_scan: bool = False) -> tuple[str, list[str]]:
     labels = domain.split('.')
     if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
         raise ValueError('invalid domain')
-    domain_host = account_scan and host.casefold() == domain.casefold()
-    if (not (domain_host or host.casefold().endswith('.' + domain.casefold()))
-            or not all(DNS_LABEL.fullmatch(label) for label in host.split('.'))):
-        raise ValueError('controller must be a hostname in the selected domain')
-    base = ','.join(f'DC={label}' for label in labels)
+    _controller_host(host, domain)
+    base = _base(domain)
     suffix = ',' + base.casefold()
     count = len(dns) + int(account_scan)
     if not 1 <= count <= 20 or len(dns) != len({dn.casefold() for dn in dns}):
@@ -45,7 +103,10 @@ def _scope(host: str, domain: str, dns: list[str], *, account_scan: bool = False
     return base, sorted(dns, key=str.casefold)
 
 
-def _read(connection: Any, dn: str, attributes: list[str], *, account: str | None = None) -> dict | None:
+def _read(
+    connection: Any, dn: str, attributes: list[str], *, account: str | None = None,
+    controls: list | None = None,
+) -> dict | None:
     query = '(objectClass=*)'
     scope = 'BASE'
     if account is not None:
@@ -54,9 +115,13 @@ def _read(connection: Any, dn: str, attributes: list[str], *, account: str | Non
             raise ValueError('invalid account')
         query = f'(&(objectClass=user)(userPrincipalName={account}))'
         scope = 'SUBTREE'
-    ok = connection.search(dn, query, search_scope=scope, attributes=attributes,
-                           size_limit=1, time_limit=5)
+    kwargs: dict[str, Any] = dict(search_scope=scope, attributes=attributes, size_limit=1, time_limit=5)
+    if controls:
+        kwargs['controls'] = controls
+    ok = connection.search(dn, query, **kwargs)
     result = (connection.result or {}).get('result')
+    if result == 50:
+        raise CollectionError('CSH-LDAP-005', 'Directory access denied. Check the approved read scope.')
     if result == 32:
         return None
     if not ok or result != 0:
@@ -64,63 +129,432 @@ def _read(connection: Any, dn: str, attributes: list[str], *, account: str | Non
     response = connection.response
     if account and isinstance(response, list):
         # AD can return continuation references. Never follow them.
-        response = [item for item in response if not isinstance(item, dict) or item.get('type') != 'searchResRef']
+        response = [item for item in response
+                    if not isinstance(item, dict) or item.get('type') != 'searchResRef']
     if (not isinstance(response, list) or len(response) != 1 or not isinstance(response[0], dict)
             or response[0].get('type') != 'searchResEntry'):
         raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.')
     return response[0]
 
 
+def _raw(entry: dict) -> dict[str, list]:
+    return {name.casefold(): values for name, values in entry['raw_attributes'].items()}
+
+
+def _kind(classes: set[str]) -> str:
+    if GPO_CLASS in classes:
+        return 'gpo'
+    if 'computer' in classes:
+        return 'computer'
+    if 'group' in classes:
+        return 'group'
+    if 'user' in classes:
+        return 'user'
+    if 'organizationalunit' in classes:
+        return 'ou'
+    if 'container' in classes or 'domaindns' in classes or 'builtindomain' in classes:
+        return 'container'
+    raise StopIteration
+
+
+def _first_text(raw: dict, name: str) -> str | None:
+    values = raw.get(name)
+    if not values:
+        return None
+    try:
+        return values[0].decode('utf-8')
+    except (UnicodeDecodeError, AttributeError):
+        return None
+
+
+def _sid(values) -> str | None:
+    """Return a textual SID from a binary AD value or an ASCII SID string."""
+    if not values:
+        return None
+    value = values[0]
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return _parse_sid(bytes(value), 0)
+        except (ValueError, IndexError):
+            try:
+                text = bytes(value).decode('ascii')
+            except UnicodeDecodeError:
+                return None
+            return text if SID_VALUE.fullmatch(text) else None
+    if isinstance(value, str) and SID_VALUE.fullmatch(value):
+        return value
+    return None
+
+
 def _observation(dn: str, entry: dict, observed_at: str) -> dict:
     try:
         if entry['dn'].casefold() != dn.casefold():
             raise ValueError('unexpected DN')
-        attributes = {name.casefold(): values for name, values in entry['raw_attributes'].items()}
+        attributes = _raw(entry)
         [raw_guid] = attributes['objectguid']
-        [raw_name] = attributes['name']
         classes = {value.decode('ascii').casefold() for value in attributes['objectclass']}
-        kind = next(kind for kind in TYPES if kind in classes)
-        return {
+        kind = _kind(classes)
+        name = _first_text(attributes, 'displayname') if kind == 'gpo' else None
+        if not name:
+            name = _first_text(attributes, 'name')
+        if not name:
+            raise ValueError('missing name')
+        observation = {
             'id': str(UUID(bytes_le=raw_guid)), 'dn': entry['dn'],
-            'name': raw_name.decode('utf-8'), 'type': 'ou' if kind == 'organizationalunit' else kind,
-            'observed_at': observed_at,
+            'name': name, 'type': kind, 'observed_at': observed_at,
         }
+        sid = _sid(attributes.get('objectsid'))
+        if sid is not None:
+            observation['sid'] = sid
+        return observation
     except (KeyError, StopIteration, ValueError, TypeError, AttributeError):
         raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.') from None
 
 
 def _account_context(connection: Any, base: str, principal: str, clock: Callable[[], str]) -> tuple:
-    domain_entry = _read(connection, base, ['objectGUID'])
-    entry = _read(connection, base, ['objectGUID', 'objectClass', 'name', 'userPrincipalName'],
+    domain_entry = _read(connection, base, ['objectGUID', 'objectSid'])
+    entry = _read(connection, base,
+                  ['objectGUID', 'objectClass', 'name', 'userPrincipalName', 'objectSid',
+                   'memberOf', 'primaryGroupID'],
                   account=principal)
     try:
         if not domain_entry or not entry or domain_entry['dn'].casefold() != base.casefold():
             raise ValueError
-        domain_attrs = {k.casefold(): v for k, v in domain_entry['raw_attributes'].items()}
-        account_attrs = {k.casefold(): v for k, v in entry['raw_attributes'].items()}
+        domain_attrs = _raw(domain_entry)
+        account_attrs = _raw(entry)
         [domain_guid] = domain_attrs['objectguid']
         [upn] = account_attrs['userprincipalname']
         user = _observation(entry['dn'], entry, clock())
         if (user['type'] != 'user' or not user['dn'].casefold().endswith(',' + base.casefold())
                 or upn.decode().casefold() != principal.casefold()):
             raise ValueError
-        return str(UUID(bytes_le=domain_guid)), user
+        domain_sid = _sid(domain_attrs.get('objectsid'))
+        return str(UUID(bytes_le=domain_guid)), user, domain_sid, account_attrs
     except (KeyError, ValueError, TypeError, AttributeError):
         raise CollectionError('CSH-LDAP-004', 'Cannot verify the domain or signed-in account.') from None
 
 
+def _decode_dns(values: list[bytes]) -> list[str]:
+    result = []
+    for value in values:
+        try:
+            result.append(value.decode('utf-8'))
+        except UnicodeDecodeError:
+            continue
+    return result
+
+
+def _parse_gplink(value: bytes) -> list[str]:
+    try:
+        text = value.decode('utf-8')
+    except UnicodeDecodeError:
+        return []
+    return [match.group(1) for match in GPLINK.finditer(text)]
+
+
+def _ranged_page(raw: dict, attribute: str) -> tuple[list, int | None]:
+    """Return values and, for a truncated range page, the next start index."""
+    key = attribute.casefold()
+    if key in raw:
+        return list(raw[key]), None
+    pattern = re.compile(re.escape(key) + r';range=(\d+)-(\d+|\*)')
+    for name, values in raw.items():
+        match = pattern.fullmatch(name)
+        if match:
+            if match.group(2) == '*':
+                return list(values), None
+            return list(values), int(match.group(2)) + 1
+    return [], None
+
+
+def _ranged_values(
+    connection: Any, dn: str, attributes: list[str], raw: dict, attribute: str,
+    controls: list | None = None,
+) -> list:
+    values, next_start = _ranged_page(raw, attribute)
+    pages = 0
+    while next_start is not None:
+        base = [name for name in attributes if name.casefold() != attribute.casefold()]
+        entry = _read(connection, dn,
+                      base + [f'{attribute};range={next_start}-*'], controls=controls)
+        if entry is None:
+            break
+        more, following = _ranged_page(_raw(entry), attribute)
+        if following is not None and following <= next_start:
+            raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.')
+        values.extend(more)
+        next_start = following
+        pages += 1
+        if pages >= 10000:
+            raise CollectionError('CSH-LDAP-006', 'Directory pagination did not terminate.')
+    return values
+
+
+def _parse_sid(blob: bytes, offset: int) -> str:
+    if offset + 8 > len(blob):
+        raise ValueError('truncated SID')
+    revision, count = blob[offset], blob[offset + 1]
+    authority = int.from_bytes(blob[offset + 2:offset + 8], 'big')
+    end = offset + 8 + 4 * count
+    if end > len(blob):
+        raise ValueError('truncated SID')
+    subauthorities = [int.from_bytes(blob[offset + 8 + 4 * i:offset + 12 + 4 * i], 'little')
+                      for i in range(count)]
+    return f'S-{revision}-{authority}' + ''.join(f'-{value}' for value in subauthorities)
+
+
+def parse_security_descriptor(blob: bytes) -> list[dict]:
+    """Extract DACL entries from a self-relative security descriptor.
+
+    Returns ``{effect, mask, sid}`` records. SACL entries and unknown ACE
+    types are ignored. Malformed input raises ``ValueError``.
+    """
+    if not isinstance(blob, (bytes, bytearray)) or len(blob) < 20:
+        raise ValueError('truncated security descriptor')
+    control = int.from_bytes(blob[2:4], 'little')
+    dacl = int.from_bytes(blob[16:20], 'little')
+    if not control & 0x0004 or not dacl:
+        return []
+    if dacl + 8 > len(blob):
+        raise ValueError('truncated DACL')
+    ace_count = int.from_bytes(blob[dacl + 4:dacl + 6], 'little')
+    offset = dacl + 8
+    aces = []
+    for _ in range(ace_count):
+        if offset + 4 > len(blob):
+            raise ValueError('truncated ACE')
+        ace_type = blob[offset]
+        size = int.from_bytes(blob[offset + 2:offset + 4], 'little')
+        if size < 4 or offset + size > len(blob):
+            raise ValueError('truncated ACE')
+        body = blob[offset:offset + size]
+        if ace_type in (0x00, 0x01, 0x05, 0x06):
+            if len(body) < 8:
+                raise ValueError('truncated ACE')
+            mask = int.from_bytes(body[4:8], 'little')
+            start = 8
+            if ace_type in (0x05, 0x06):
+                if len(body) < 12:
+                    raise ValueError('truncated ACE')
+                flags = int.from_bytes(body[8:12], 'little')
+                start = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)
+            sid = _parse_sid(body, start)
+            aces.append({
+                'effect': 'allow' if ace_type in (0x00, 0x05) else 'deny',
+                'mask': mask, 'sid': sid,
+            })
+        offset += size
+    return aces
+
+
+def rights_label(mask: int) -> str:
+    names = [name for bit, name in RIGHTS if mask & bit]
+    remainder = mask & ~KNOWN_RIGHTS
+    if remainder or not names:
+        names.append(f'AccessMask:0x{remainder:08x}')
+    return ','.join(names)[:128]
+
+
+def _permission_evidence(records, sds, principals):
+    """Map DACL trustees to observed object IDs, keeping unattributed SIDs."""
+    records_out: list[dict] = []
+    unresolved: list[dict] = []
+    seen: set[tuple] = set()
+    by_sid = {obj['sid']: obj['id'] for obj in records if obj.get('sid')}
+    for target_id, blob in sds:
+        try:
+            aces = parse_security_descriptor(blob)
+        except ValueError:
+            continue
+        for ace in aces:
+            permission = rights_label(ace['mask'])
+            principal = by_sid.get(ace['sid'])
+            if principal is None or principal not in principals:
+                entry = {'target': target_id, 'trustee_sid': ace['sid'],
+                         'permission': permission, 'effect': ace['effect']}
+                key = tuple(entry.values())
+                if key not in seen:
+                    seen.add(key)
+                    unresolved.append(entry)
+                continue
+            record = {'principal': principal, 'target': target_id,
+                      'permission': permission, 'effect': ace['effect']}
+            key = (record['principal'], record['target'], record['permission'], record['effect'])
+            if key not in seen:
+                seen.add(key)
+                records_out.append(record)
+    if (len(records_out) > workspace.PERMISSION_LIMIT
+            or len(unresolved) > workspace.PERMISSION_LIMIT):
+        raise CollectionError(
+            'CSH-LDAP-007',
+            f'Permission evidence exceeds the {workspace.PERMISSION_LIMIT:,}-record limit. '
+            'Narrow the scope or omit --include-permissions.',
+        )
+    return records_out, unresolved
+
+
+def _membership_graph(records: list[dict], pairs: list[tuple]) -> tuple[list[dict], list[dict]]:
+    observed_by_dn = {obj['dn'].casefold(): obj for obj in records}
+    observed_by_sid = {obj['sid']: obj for obj in records if obj.get('sid')}
+    relationships: list[dict] = []
+    unresolved: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for owner_id, role, target in pairs:
+        if role == 'group':
+            target_obj = observed_by_dn.get(target.casefold())
+            if target_obj is not None:
+                key = (target_obj['id'], owner_id)
+                if key not in seen:
+                    seen.add(key)
+                    relationships.append(
+                        {'source': target_obj['id'], 'target': owner_id, 'type': 'member_of'})
+            else:
+                unresolved.append({'observed_id': owner_id, 'observed_role': 'group',
+                                   'external_dn': target})
+        elif role == 'member':
+            target_obj = observed_by_dn.get(target.casefold())
+            if target_obj is not None and target_obj['type'] == 'group':
+                key = (owner_id, target_obj['id'])
+                if key not in seen:
+                    seen.add(key)
+                    relationships.append(
+                        {'source': owner_id, 'target': target_obj['id'], 'type': 'member_of'})
+            else:
+                unresolved.append({'observed_id': owner_id, 'observed_role': 'member',
+                                   'external_dn': target})
+        else:  # member_sid: primaryGroupID resolved through objectSid
+            target_obj = observed_by_sid.get(target)
+            if target_obj is not None and target_obj['type'] == 'group':
+                key = (owner_id, target_obj['id'])
+                if key not in seen:
+                    seen.add(key)
+                    relationships.append(
+                        {'source': owner_id, 'target': target_obj['id'], 'type': 'member_of'})
+            else:
+                unresolved.append({'observed_id': owner_id, 'observed_role': 'member',
+                                   'external_dn': f'SID:{target}'})
+    return relationships, unresolved
+
+
+def _check_evidence_limits(relationships, unresolved, gpo_links, gpos):
+    """Fail clearly before a large observation is rejected by validation."""
+    if (len(relationships) > workspace.RELATIONSHIP_LIMIT
+            or len(unresolved) > workspace.RELATIONSHIP_LIMIT):
+        raise CollectionError(
+            'CSH-LDAP-007',
+            f'Membership evidence exceeds the {workspace.RELATIONSHIP_LIMIT:,}-record limit. '
+            'Narrow the scope.',
+        )
+    if (len(gpo_links) > workspace.GPO_LINK_LIMIT
+            or len(gpos) > workspace.GPO_LIMIT):
+        raise CollectionError(
+            'CSH-LDAP-007',
+            'Group Policy evidence exceeds the supported record limit. Narrow the scope.',
+        )
+
+
+def _group_links(records: list[dict], raw_by_id: dict, links: list[dict]) -> list[dict]:
+    for obj in records:
+        if obj['type'] not in ('ou', 'container'):
+            continue
+        for link in raw_by_id.get(obj['id'], {}).get('gplink', []):
+            for gpo_dn in _parse_gplink(link):
+                entry = {'ou_id': obj['id'], 'gpo_dn': gpo_dn}
+                if entry not in links:
+                    links.append(entry)
+    return links
+
+
+def _gpo_metadata(obj: dict, raw: dict) -> dict:
+    match = POLICY_CN.search(obj['dn'])
+    return {
+        'id': obj['id'],
+        'policy_guid': match.group(1) if match else obj['name'],
+        'sys_path': _first_text(raw, 'gpcfilesyspath'),
+    }
+
+
+def _sd_control() -> list:
+    # LDAP_SERVER_SD_FLAGS_OID requesting owner/group/DACL/SACL.
+    return [(SD_FLAGS, True, b'\x02\x01\x07')]
+
+
+def _paged_search(
+    connection: Any, base: str, query: str, attributes: list[str], *, page_size: int,
+    controls: list | None = None, allow_missing: bool = False,
+) -> tuple[list[dict], int]:
+    entries: list[dict] = []
+    cookie = None
+    pages = 0
+    while True:
+        kwargs: dict[str, Any] = dict(
+            search_scope='SUBTREE', attributes=attributes, size_limit=0, time_limit=10,
+            paged_size=page_size,
+        )
+        if cookie is not None:
+            kwargs['paged_cookie'] = cookie
+        if controls:
+            kwargs['controls'] = controls
+        ok = connection.search(base, query, **kwargs)
+        result = connection.result or {}
+        code = result.get('result')
+        if code == 32 and allow_missing and not entries:
+            return [], 0
+        if code == 50:
+            raise CollectionError('CSH-LDAP-005', 'Directory access denied. Check the approved read scope.')
+        if not ok or code != 0:
+            raise CollectionError('CSH-LDAP-002', 'Directory read failed.')
+        entries.extend(item for item in (connection.response or [])
+                       if isinstance(item, dict) and item.get('type') == 'searchResEntry')
+        pages += 1
+        try:
+            cookie = (result['controls'][PAGED]['value']['cookie'] or None)
+        except (KeyError, TypeError):
+            cookie = None
+        if not cookie:
+            return entries, pages
+        if pages >= 1000:
+            raise CollectionError('CSH-LDAP-006', 'Directory pagination did not terminate.')
+
+
+def _trusts(connection: Any, base: str) -> list[dict]:
+    entries, _ = _paged_search(
+        connection, f'CN=System,{base}', '(objectClass=trustedDomain)', TRUST_ATTRIBUTES,
+        page_size=100, allow_missing=True,
+    )
+    trusts = []
+    for entry in entries:
+        raw = _raw(entry)
+        target = _first_text(raw, 'trustpartner')
+        if not target:
+            continue
+        direction = 'unknown'
+        values = raw.get('trustdirection') or []
+        if values:
+            try:
+                direction = DIRECTIONS.get(int(values[0]), 'unknown')
+            except (TypeError, ValueError):
+                direction = 'unknown'
+        trust = {'target': target, 'direction': direction}
+        kind = _first_text(raw, 'trusttype')
+        if kind:
+            trust['type'] = kind
+        trusts.append(trust)
+    return sorted(trusts, key=lambda item: (item['target'].casefold(), item['direction']))
+
+
 def read_observations(
     host: str, domain: str, principal: str, password: str,
-    object_dns: list[str], *, account_scan: bool = False, provider: Callable[[], Any] | None = None,
-    clock: Callable[[], str] = _now,
+    object_dns: list[str], *, account_scan: bool = False, include_permissions: bool = False,
+    include_gpos: bool = False, provider: Callable[[], Any] | None = None,
+    clock: Callable[[], str] = _now, tls_name: str | None = None,
 ) -> dict:
     base, selected = _scope(host, domain, object_dns, account_scan=account_scan)
+    if not account_scan and (include_permissions or include_gpos):
+        # A payload without a collecting identity has no schema slot for these.
+        raise ValueError('permission and policy evidence require an account context')
     if account_scan:
-        if '@' not in principal:
-            principal = f'{principal}@{domain}'
-        if (not re.fullmatch(r'[^@\s*()\\\x00]+@[^@\s*()\\\x00]+', principal)
-                or principal.split('@')[1].casefold() != domain.casefold()):
-            raise ValueError('invalid login')
+        principal = _principal(principal, domain)
     started_at = clock()
     errors: tuple[type[Exception], ...] = (OSError,)
     if provider is None:
@@ -130,56 +564,442 @@ def read_observations(
             raise AuthenticationError('CSH-AUTH-001', 'LDAP dependency unavailable.') from None
         errors = (OSError, LDAPException)
     try:
-        with authenticated_connection(host, principal, password, provider=provider) as connection:
+        with authenticated_connection(host, principal, password, provider=provider,
+                                      tls_name=tls_name) as connection:
             attributes = ['defaultNamingContext']
             if account_scan:
                 attributes.append('rootDomainNamingContext')
             root = _read(connection, '', attributes)
             try:
-                raw = {} if root is None else {
-                    key.casefold(): value for key, value in root['raw_attributes'].items()
-                }
+                raw = {} if root is None else _raw(root)
                 contexts = [context.lower() for context in raw.get('defaultnamingcontext', [])]
             except (KeyError, TypeError, AttributeError):
                 raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.') from None
             if contexts != [base.lower().encode('ascii')]:
                 raise CollectionError('CSH-LDAP-001', 'Directory domain does not match the selected scope.')
-            records = []
-            missing = []
-            metadata = {}
+
+            records: list[dict] = []
+            missing: list[str] = []
+            metadata: dict[str, Any] = {}
+            domain_sid = None
+            pairs: list[tuple] = []
             if account_scan:
-                domain_guid, user = _account_context(connection, base, principal, clock)
+                domain_guid, user, domain_sid, account_attrs = _account_context(
+                    connection, base, principal, clock)
                 forest = raw.get('rootdomainnamingcontext', [])
                 if (not isinstance(forest, list) or len(forest) > 1
                         or (forest and (not isinstance(forest[0], bytes) or not forest[0].isascii()))):
                     raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.')
                 metadata = dict(domain_guid=domain_guid, identity_guid=user['id'],
                                 forest_root=forest[0].decode() if forest else None, trusts=[])
+                if domain_sid:
+                    metadata['domain_sid'] = domain_sid
                 records.append(user)
                 selected = [dn for dn in selected if dn.casefold() != user['dn'].casefold()]
+                for group_dn in _decode_dns(account_attrs.get('memberof', [])):
+                    pairs.append((user['id'], 'member', group_dn))
+                primary = account_attrs.get('primarygroupid')
+                if primary and domain_sid:
+                    try:
+                        rid = int(primary[0])
+                    except (TypeError, ValueError, IndexError):
+                        rid = None
+                    if rid:
+                        pairs.append((user['id'], 'member_sid', f'{domain_sid}-{rid}'))
+
+            gpo_links: list[dict] = []
+            raw_by_id: dict[str, dict] = {}
+            sds: list[tuple[str, bytes]] = []
+            read_attributes = ['objectGUID', 'objectClass', 'name', 'objectSid', 'member',
+                               'memberOf', 'primaryGroupID', 'gPLink']
+            controls = _sd_control() if include_permissions else None
+            if include_permissions:
+                read_attributes.append('nTSecurityDescriptor')
+
             for dn in selected:
-                entry = _read(connection, dn, ['objectGUID', 'objectClass', 'name'])
+                entry = _read(connection, dn, read_attributes, controls=controls)
                 if entry is None:
                     missing.append(dn)
-                else:
-                    records.append(_observation(dn, entry, clock()))
+                    continue
+                obj = _observation(dn, entry, clock())
+                records.append(obj)
+                attributes = _raw(entry)
+                raw_by_id[obj['id']] = attributes
+                if include_permissions:
+                    [sd] = attributes.get('ntsecuritydescriptor', [None])
+                    if isinstance(sd, (bytes, bytearray)):
+                        sds.append((obj['id'], bytes(sd)))
+                if obj['type'] == 'group':
+                    for member_dn in _decode_dns(
+                            _ranged_values(connection, dn, read_attributes, attributes,
+                                           'member', controls)):
+                        pairs.append((obj['id'], 'group', member_dn))
+                for group_dn in _decode_dns(attributes.get('memberof', [])):
+                    pairs.append((obj['id'], 'member', group_dn))
+                primary = attributes.get('primarygroupid')
+                if primary and domain_sid and obj.get('sid'):
+                    try:
+                        rid = int(primary[0])
+                    except (TypeError, ValueError, IndexError):
+                        rid = None
+                    if rid:
+                        pairs.append((obj['id'], 'member_sid', f'{domain_sid}-{rid}'))
+
+            if account_scan:
+                gpo_links = _group_links(records, raw_by_id, gpo_links)
+                gpos: list[dict] = []
+                if include_gpos:
+                    referenced = sorted({link['gpo_dn'] for link in gpo_links}, key=str.casefold)
+                    seen_ids = {obj['id'] for obj in records}
+                    for gpo_dn in referenced:
+                        entry = _read(connection, gpo_dn,
+                                      ['objectGUID', 'objectClass', 'name', 'displayName',
+                                       'gPCFileSysPath'])
+                        if entry is None:
+                            continue
+                        gpo = _observation(gpo_dn, entry, clock())
+                        if gpo['type'] != 'gpo':
+                            continue
+                        if gpo['id'] not in seen_ids:
+                            records.append(gpo)
+                            seen_ids.add(gpo['id'])
+                            raw_by_id[gpo['id']] = _raw(entry)
+                        gpos.append(_gpo_metadata(gpo, _raw(entry)))
+
+                relationships, unresolved = _membership_graph(records, pairs)
+                _check_evidence_limits(relationships, unresolved, gpo_links, gpos)
+
+    except TimeoutError:
+        raise CollectionError('CSH-LDAP-002', 'Directory read timed out. No scan was saved.') from None
     except errors:
-        raise CollectionError('CSH-LDAP-002', 'Secure directory read failed.') from None
+        raise CollectionError('CSH-LDAP-002', 'Directory connection interrupted. No scan was saved.') from None
 
     if account_scan:
         selected.insert(0, user['dn'])
+        payload = {
+            'schema_version': 3, 'domain': domain.casefold(),
+            'controller': host.casefold(), 'started_at': started_at, 'ended_at': clock(),
+            'scope': selected, 'not_observed': missing, 'objects': records,
+            **metadata,
+            'relationships': relationships,
+            'unresolved_memberships': unresolved,
+            'gpo_links': gpo_links,
+        }
+        if include_gpos:
+            payload['gpos'] = gpos
+        if include_permissions:
+            principals = {obj['id'] for obj in records if obj['type'] in ('user', 'group', 'computer')}
+            permissions, unresolved_permissions = _permission_evidence(records, sds, principals)
+            payload['permission_records'] = permissions
+            payload['unresolved_permissions'] = unresolved_permissions
+        return payload
     return {
-        'schema_version': 2 if account_scan else 1, 'domain': domain.casefold(),
+        'schema_version': 1, 'domain': domain.casefold(),
         'controller': host.casefold(), 'started_at': started_at, 'ended_at': clock(),
-        'scope': selected, 'not_observed': missing, 'objects': records, **metadata,
+        'scope': selected, 'not_observed': missing, 'objects': records,
     }
+
+
+def read_domain(
+    host: str, domain: str, principal: str, password: str, *, include_permissions: bool = False,
+    page_size: int = 500, provider: Callable[[], Any] | None = None,
+    clock: Callable[[], str] = _now, tls_name: str | None = None,
+) -> dict:
+    """Read a paged inventory of the selected domain, with memberships and trusts."""
+    if not 1 <= page_size <= 2000:
+        raise ValueError('invalid page size')
+    base = _base(domain)
+    labels = domain.split('.')
+    if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
+        raise ValueError('invalid domain')
+    _controller_host(host, domain)
+    principal = _principal(principal, domain)
+    started_at = clock()
+    errors: tuple[type[Exception], ...] = (OSError,)
+    if provider is None:
+        try:
+            from ldap3.core.exceptions import LDAPException
+        except ImportError:
+            raise AuthenticationError('CSH-AUTH-001', 'LDAP dependency unavailable.') from None
+        errors = (OSError, LDAPException)
+    try:
+        with authenticated_connection(host, principal, password, provider=provider,
+                                      tls_name=tls_name) as connection:
+            root = _read(connection, '', ['defaultNamingContext', 'rootDomainNamingContext'])
+            try:
+                raw = {} if root is None else _raw(root)
+                contexts = [context.lower() for context in raw.get('defaultnamingcontext', [])]
+            except (KeyError, TypeError, AttributeError):
+                raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.') from None
+            if contexts != [base.lower().encode('ascii')]:
+                raise CollectionError('CSH-LDAP-001', 'Directory domain does not match the selected scope.')
+            forest = raw.get('rootdomainnamingcontext', [])
+            if (not isinstance(forest, list) or len(forest) > 1
+                    or (forest and (not isinstance(forest[0], bytes) or not forest[0].isascii()))):
+                raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.')
+
+            domain_guid, user, domain_sid, account_attrs = _account_context(
+                connection, base, principal, clock)
+            attributes = list(INVENTORY_ATTRIBUTES)
+            controls = _sd_control() if include_permissions else None
+            if include_permissions:
+                attributes.append('nTSecurityDescriptor')
+            entries, pages = _paged_search(
+                connection, base, INVENTORY_FILTER, attributes, page_size=page_size,
+                controls=controls,
+            )
+
+            records: list[dict] = []
+            raw_by_id: dict[str, dict] = {}
+            sds: list[tuple[str, bytes]] = []
+            pairs: list[tuple] = []
+            seen_ids: set[str] = set()
+            for group_dn in _decode_dns(account_attrs.get('memberof', [])):
+                pairs.append((user['id'], 'member', group_dn))
+            primary = account_attrs.get('primarygroupid')
+            if primary and domain_sid:
+                try:
+                    rid = int(primary[0])
+                except (TypeError, ValueError, IndexError):
+                    rid = None
+                if rid:
+                    pairs.append((user['id'], 'member_sid', f'{domain_sid}-{rid}'))
+            for entry in entries:
+                # A malformed entry aborts the scan instead of disappearing from
+                # the inventory without a trace.
+                obj = _observation(entry['dn'], entry, clock())
+                if obj['id'] == domain_guid or obj['id'] in seen_ids:
+                    continue
+                records.append(obj)
+                seen_ids.add(obj['id'])
+                raw = _raw(entry)
+                raw_by_id[obj['id']] = raw
+                if include_permissions:
+                    [sd] = raw.get('ntsecuritydescriptor', [None])
+                    if isinstance(sd, (bytes, bytearray)):
+                        sds.append((obj['id'], bytes(sd)))
+                if obj['type'] == 'group':
+                    for member_dn in _decode_dns(
+                            _ranged_values(connection, obj['dn'], attributes, raw,
+                                           'member', controls)):
+                        pairs.append((obj['id'], 'group', member_dn))
+                for group_dn in _decode_dns(raw.get('memberof', [])):
+                    pairs.append((obj['id'], 'member', group_dn))
+                primary = raw.get('primarygroupid')
+                if primary and domain_sid and obj.get('sid'):
+                    try:
+                        rid = int(primary[0])
+                    except (TypeError, ValueError, IndexError):
+                        rid = None
+                    if rid:
+                        pairs.append((obj['id'], 'member_sid', f'{domain_sid}-{rid}'))
+
+            if user['id'] not in seen_ids:
+                records.append(user)
+                seen_ids.add(user['id'])
+
+            # The domain object carries the most important ACLs. Keep it in the
+            # inventory so domain-level ACEs can be attributed.
+            domain_entry = _read(connection, base, ['objectGUID', 'objectClass', 'name',
+                                                    'objectSid', 'gPLink']
+                                 + (['nTSecurityDescriptor'] if include_permissions else []),
+                                 controls=controls)
+            if domain_entry is not None:
+                domain_obj = _observation(base, domain_entry, clock())
+                domain_obj['name'] = domain.casefold()
+                if domain_obj['id'] not in seen_ids:
+                    records.insert(0, domain_obj)
+                    seen_ids.add(domain_obj['id'])
+                domain_raw = _raw(domain_entry)
+                raw_by_id[domain_obj['id']] = domain_raw
+                if include_permissions:
+                    [sd] = domain_raw.get('ntsecuritydescriptor', [None])
+                    if isinstance(sd, (bytes, bytearray)):
+                        sds.append((domain_obj['id'], bytes(sd)))
+
+            trusts = _trusts(connection, base)
+            gpo_links = _group_links(records, raw_by_id, [])
+            relationships, unresolved = _membership_graph(records, pairs)
+            gpos = [_gpo_metadata(obj, raw_by_id.get(obj['id'], {}))
+                    for obj in records if obj['type'] == 'gpo']
+            _check_evidence_limits(relationships, unresolved, gpo_links, gpos)
+
+    except TimeoutError:
+        raise CollectionError('CSH-LDAP-002', 'Directory read timed out. No scan was saved.') from None
+    except errors:
+        raise CollectionError('CSH-LDAP-002', 'Directory connection interrupted. No scan was saved.') from None
+
+    payload = {
+        'schema_version': 3, 'domain': domain.casefold(), 'controller': host.casefold(),
+        'started_at': started_at, 'ended_at': clock(),
+        'scope': [base], 'not_observed': [], 'objects': records,
+        'domain_guid': domain_guid, 'identity_guid': user['id'],
+        'forest_root': forest[0].decode() if forest else None,
+        'trusts': trusts,
+        'relationships': relationships, 'unresolved_memberships': unresolved,
+        'gpo_links': gpo_links, 'gpos': gpos,
+        'inventory': {'mode': 'domain', 'pages': pages, 'page_size': page_size,
+                      'truncated': False},
+    }
+    if domain_sid:
+        payload['domain_sid'] = domain_sid
+    if include_permissions:
+        principals = {obj['id'] for obj in records if obj['type'] in ('user', 'group', 'computer')}
+        permissions, unresolved_permissions = _permission_evidence(records, sds, principals)
+        payload['permission_records'] = permissions
+        payload['unresolved_permissions'] = unresolved_permissions
+    return payload
+
+
+def scan(
+    host: str | None, domain: str, principal: str, password: str, *, object_dns: list[str] | None = None,
+    inventory: bool = False, include_permissions: bool = False, include_gpos: bool = False,
+    page_size: int = 500, provider: Callable[[], Any] | None = None,
+    clock: Callable[[], str] = _now, tls_name: str | None = None,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> dict:
+    """Select a scoped or domain-wide read and return a validated payload."""
+    controller = host or resolve_controller(domain, resolver=resolver)
+    if inventory:
+        return read_domain(controller, domain, principal, password,
+                           include_permissions=include_permissions, page_size=page_size,
+                           provider=provider, clock=clock, tls_name=tls_name)
+    return read_observations(controller, domain, principal, password, list(object_dns or []),
+                             account_scan=True, include_permissions=include_permissions,
+                             include_gpos=include_gpos, provider=provider, clock=clock,
+                             tls_name=tls_name)
 
 
 def collect(
     path: str | Path, host: str, domain: str, principal: str, password: str,
     object_dns: list[str], *, provider: Callable[[], Any] | None = None,
-    clock: Callable[[], str] = _now,
+    clock: Callable[[], str] = _now, include_permissions: bool = False,
+    include_gpos: bool = False, tls_name: str | None = None,
 ) -> dict:
-    data = read_observations(host, domain, principal, password, object_dns, provider=provider, clock=clock)
-    revision = workspace.store_revision(path, workspace.validate_live(data), data['domain'], 'ldaps_base')
-    return {'id': revision, 'objects': data['objects'], 'not_observed': data['not_observed'], 'coverage': 'partial'}
+    data = read_observations(
+        host, domain, principal, password, object_dns, account_scan=True,
+        include_permissions=include_permissions, include_gpos=include_gpos,
+        provider=provider, clock=clock, tls_name=tls_name,
+    )
+    revision = workspace.store_revision(
+        path, workspace.validate_live(data), data.get('domain_guid', data['domain']), 'ldaps_base')
+    return {'id': revision, 'objects': data['objects'],
+            'not_observed': data['not_observed'], 'coverage': 'partial'}
+
+
+def _encode_name(name: str) -> bytes:
+    out = b''
+    for label in name.rstrip('.').split('.'):
+        if not 1 <= len(label) <= 63:
+            raise ValueError('invalid DNS name')
+        out += bytes([len(label)]) + label.encode('ascii')
+    return out + b'\x00'
+
+
+def _parse_name(packet: bytes, offset: int) -> tuple[str, int]:
+    labels: list[str] = []
+    while True:
+        if offset >= len(packet):
+            raise ValueError('truncated DNS name')
+        length = packet[offset]
+        if length == 0:
+            return '.'.join(labels), offset + 1
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(packet):
+                raise ValueError('truncated DNS pointer')
+            pointer = ((length & 0x3F) << 8) | packet[offset + 1]
+            # Compression pointers must point to earlier data. Reject loops.
+            if pointer >= offset:
+                raise ValueError('invalid DNS pointer')
+            suffix, _ = _parse_name(packet, pointer)
+            labels.append(suffix)
+            return '.'.join(label for label in labels if label), offset + 2
+        offset += 1
+        if offset + length > len(packet):
+            raise ValueError('truncated DNS label')
+        labels.append(packet[offset:offset + length].decode('ascii'))
+        offset += length
+
+
+def _parse_srv_response(packet: bytes, query_id: int) -> list[str]:
+    if len(packet) < 12:
+        raise ValueError('truncated DNS response')
+    rid, flags, questions, answers, _, _ = struct.unpack_from('>HHHHHH', packet, 0)
+    if rid != query_id or flags & 0x000F:
+        raise ValueError('invalid DNS response')
+    offset = 12
+    for _ in range(questions):
+        _, offset = _parse_name(packet, offset)
+        offset += 4
+    targets = []
+    for _ in range(answers):
+        _, offset = _parse_name(packet, offset)
+        if offset + 10 > len(packet):
+            raise ValueError('truncated DNS answer')
+        rtype, _, _, length = struct.unpack_from('>HHIH', packet, offset)
+        offset += 10
+        end = offset + length
+        if end > len(packet):
+            raise ValueError('truncated DNS answer')
+        if rtype == 33 and length >= 7:
+            priority, weight, _ = struct.unpack_from('>HHH', packet, offset)
+            name, _ = _parse_name(packet, offset + 6)
+            targets.append((priority, weight, name.rstrip('.')))
+        offset = end
+    return [target for _, _, target in sorted(targets) if target]
+
+
+def _nameservers() -> list[str]:
+    try:
+        text = Path('/etc/resolv.conf').read_text()
+    except OSError:
+        return []
+    servers = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == 'nameserver':
+            try:
+                ipaddress.ip_address(parts[1])
+            except ValueError:
+                continue
+            servers.append(parts[1])
+    return servers
+
+
+def _dns_srv(name: str, *, nameservers: list[str] | None = None, timeout: float = 3.0) -> list[str]:
+    servers = _nameservers() if nameservers is None else nameservers
+    if not servers:
+        raise OSError('no DNS resolver configured')
+    query_id = int.from_bytes(os.urandom(2), 'big')
+    packet = (struct.pack('>HHHHHH', query_id, 0x0100, 1, 0, 0, 0)
+              + _encode_name(name) + struct.pack('>HH', 33, 1))
+    for server in servers:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.sendto(packet, (server, 53))
+                response, _ = sock.recvfrom(4096)
+            return _parse_srv_response(response, query_id)
+        except (OSError, ValueError):
+            continue
+    raise OSError('DNS SRV lookup failed')
+
+
+def resolve_controller(domain: str, *, resolver: Callable[[str], list[str]] | None = None) -> str:
+    """Resolve a domain controller through the AD LDAP SRV record.
+
+    Falls back to the domain hostname when no SRV record is available; the
+    caller still has to supply a certificate that matches the selected host.
+    """
+    labels = domain.split('.')
+    if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
+        raise ValueError('invalid domain')
+    try:
+        hosts = (resolver or _dns_srv)('_ldap._tcp.dc._msdcs.' + domain)
+    except OSError:
+        hosts = []
+    hosts = [host for host in hosts if isinstance(host, str) and host
+             and host.casefold().endswith('.' + domain.casefold())]
+    if not hosts:
+        return domain
+    return sorted(hosts, key=lambda host: (host.casefold() != domain.casefold(), host.casefold()))[0]

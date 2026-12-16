@@ -17,7 +17,9 @@ class AuditHistoryTests(unittest.TestCase):
 
     def test_v2_migration(self):
         # Construct v2 using the actual v1-to-v2 migration code only.
-        with patch.object(workspace,'_upgrade_v3',lambda db: None):
+        with patch.object(workspace, '_upgrade_v3', lambda db: None), patch.object(
+            workspace, '_upgrade_v4', lambda db: None
+        ):
             workspace.init(self.path)
         payload=workspace.validate(json.loads(Path('examples/demo.json').read_text()))
         import hashlib

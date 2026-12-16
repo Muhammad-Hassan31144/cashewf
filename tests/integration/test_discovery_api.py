@@ -3,10 +3,15 @@ import http.client
 import json
 from pathlib import Path
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
+import socket
+import sys
+from unittest.mock import patch
 import threading
 import unittest
 
-from cashewf.api.server import create_server
+from cashewf.api.server import create_server, serve, DashboardServer
 from cashewf.application import discovery
 from cashewf.identities import history
 from cashewf.storage import workspace
@@ -39,6 +44,12 @@ class DiscoveryAPITests(unittest.TestCase):
 
         auth = {'Authorization': f'Bearer {token}'}
         revision = discovery.collections(self.path)[0]['id']
+        scan, = request('/api/collections', auth)[1]['items']
+        self.assertEqual(scan['membership_records'], 1)
+        self.assertIsNone(scan['permission_records'])
+        exported = request(f'/api/export?revision={revision}&format=json', auth)[1]
+        self.assertEqual(exported['context']['effective_access'], 'unknown')
+        self.assertIsNone(exported['context']['permission_records'])
         objects = f'/api/objects?revision={revision}'
         self.assertEqual(request(objects)[0], 401)
         self.assertEqual(request(objects + '&offset=-1', auth)[0], 400)
@@ -50,6 +61,26 @@ class DiscoveryAPITests(unittest.TestCase):
         self.assertEqual(request(objects + '&q=%25', auth)[1]['total'], 0)
         self.assertEqual(request('/api/runs?revision=bad', auth)[0], 400)
         self.assertEqual(request(f'/api/runs?revision={revision}', auth)[1]['items'][0]['id'], run)
+        self.assertEqual(request(objects + '&type=invalid', auth)[0], 400)
+        self.assertEqual(request(objects + '&type=user', auth)[1]['total'], 1)
+        for route in ('overview', 'object', 'export'):
+            target = f'/api/{route}?revision={revision}'
+            if route == 'object':
+                target += '&id=' + origin
+            if route == 'export':
+                target += '&format=json'
+            self.assertEqual(request(target)[0], 401)
+            self.assertEqual(request(target, auth)[0], 200)
+        self.assertEqual(request(f'/api/export?revision={revision}&format=xml', auth)[0], 400)
+        self.assertEqual(request(f'/api/object?revision={revision}&id=invalid', auth)[0], 400)
+        with closing(http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)) as client:
+            client.request('GET', f'/api/export?revision={revision}&format=csv', headers=auth)
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn('text/csv', response.getheader('Content-Type'))
+            csv_body = response.read()
+            self.assertIn(b'Example User', csv_body)
+            self.assertIn(b'unavailable', csv_body)
         compare = f'/api/observations?before={revision}&after={revision}'
         self.assertEqual(request(compare)[0], 401)
         self.assertEqual(request(compare + '&limit=101', auth)[0], 400)
@@ -66,3 +97,43 @@ class DiscoveryAPITests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(graph['edges']), 1)
         self.assertEqual(request(f'/api/graph?run={run}&origin=missing', auth)[0], 400)
+
+    def test_occupied_port_uses_a_different_loopback_port(self):
+        with socket.socket() as listener, patch.object(DashboardServer, 'serve_forever'), redirect_stdout(StringIO()) as out:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            serve(self.path, port)
+        self.assertTrue(out.getvalue().startswith('http://127.0.0.1:'))
+        self.assertNotIn(f':{port}/', out.getvalue())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux local-only reuse')
+    def test_second_launch_reuses_same_workspace_without_disk_token(self):
+        ready = threading.Event()
+        active = []
+        def opened(url):
+            active.append(url)
+            ready.set()
+
+        original = DashboardServer.serve_forever
+        servers = []
+        def run(server):
+            servers.append(server)
+            if len(servers) == 1:
+                original(server, poll_interval=0.05)
+
+        with patch('cashewf.api.server._open', side_effect=opened), patch.object(
+            DashboardServer, 'serve_forever', run
+        ), redirect_stdout(StringIO()):
+            thread = threading.Thread(target=serve, args=(self.path,), kwargs={'open_browser': True}, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(3))
+                serve(self.path, open_browser=True)
+                self.assertEqual(len(servers), 1)
+                self.assertTrue(active[0] == active[1])
+                self.assertFalse(active[0].split('#session=')[1].encode() in self.path.read_bytes())
+            finally:
+                if servers:
+                    servers[0].shutdown()
+                thread.join(timeout=3)

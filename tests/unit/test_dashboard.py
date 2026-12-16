@@ -13,6 +13,7 @@ from cashewf.application import discovery
 from cashewf.auth.login import AuthenticationError
 from cashewf.cli.main import main
 from cashewf.collection.ldap import CollectionError, read_observations
+import csv
 from cashewf.storage import workspace
 from cashewf.storage.audit import audit
 
@@ -181,6 +182,14 @@ class DashboardTests(unittest.TestCase):
         result = discovery.observations(self.path, ada['id'], lin['id'], 0, 10)
         self.assertTrue(result['visibility_only'])
         self.assertEqual({r['status'] for r in result['items']}, {'ONLY_IN_FIRST', 'ONLY_IN_SECOND'})
+        for kind in ('memberships', 'findings'):
+            result = discovery.observations(self.path, ada['id'], lin['id'], 0, 10, kind)
+            self.assertTrue(result['visibility_only'])
+            self.assertEqual(result['items'], [])
+            if kind == 'findings':
+                # Membership was observed; permission evidence was not collected.
+                self.assertIn('permissions', result['missing_inputs'])
+                self.assertNotIn('memberships', result['missing_inputs'])
         result = discovery.observations(self.path, ada['id'], repeat['id'], 0, 10)
         self.assertFalse(result['visibility_only'])
         self.assertEqual({r['status'] for r in result['items']}, {'UNCHANGED', 'NOT_OBSERVED'})
@@ -193,26 +202,94 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(discovery.collections(self.path), [])
         self.assertEqual(discovery.history.load(self.path, 'set'), [])
 
+    def test_invalid_observations_are_recorded_separately_from_input_errors(self):
+        invalid = observation()
+        invalid['objects'][0]['id'] = 'invalid'
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', side_effect=[ValueError('test-only'), invalid]
+        ):
+            args = ['-d', DOMAIN, '-u', 'Ada']
+            self.assertEqual(main(args), 2)
+            self.assertFalse(self.path.exists())
+            self.assertEqual(main(args), 1)
+        self.assertEqual(discovery.collections(self.path), [])
+        failure, = workspace.failures(self.path)
+        self.assertEqual(failure['status'], 'Observation validation failed')
+        self.assertNotIn('test-only', self.err.getvalue())
+        self.serve.assert_not_called()
+
+    def test_evidence_limit_at_save_is_reported_clearly(self):
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', return_value=observation()
+        ), patch('cashewf.cli.main.discovery.save_scan', side_effect=ValueError(
+            'permission evidence exceeds the supported record limit'
+        )):
+            self.assertEqual(main(['-d', DOMAIN, '-u', 'Ada']), 2)
+        self.assertIn('Evidence limit exceeded', self.err.getvalue())
+        self.assertNotIn('test-only', self.err.getvalue())
+        failure, = workspace.failures(self.path)
+        self.assertEqual(failure['status'], 'Evidence limit exceeded')
+        self.assertEqual(discovery.collections(self.path), [])
+        self.serve.assert_not_called()
+
+    def test_late_failure_keeps_prior_findings_and_rolls_back_new_records(self):
+        workspace.init(workspace.managed_path())
+        with Path('src/cashewf/application/membership.json').open('rb') as fixture:
+            revision = workspace.import_payload(self.path, workspace.read_fixture(fixture))
+        selection = discovery.history.register(self.path, revision, ['demo-1'])
+        run = discovery.analyze(self.path, selection)
+        prior = discovery.export_run(self.path, run)
+        self.assertEqual({row['rule_id'] for row in prior['findings']},
+                         {'observed-membership', 'permission-evidence'})
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', return_value=observation(group=True)
+        ):
+            args = ['-d', DOMAIN, '-u', 'Ada']
+            with patch.object(discovery, '_permission_findings', side_effect=RuntimeError('test-only')):
+                self.assertEqual(main(args), 1)
+            with workspace.connection(self.path) as db:
+                db.execute("""CREATE TRIGGER fail_last_write BEFORE INSERT ON analysis_inputs
+                              BEGIN SELECT RAISE(ABORT, 'injected database fault'); END""")
+            self.assertEqual(main(args), 1)
+        self.assertEqual([row['status'] for row in workspace.failures(self.path)],
+                         ['Save failed', 'Analysis failed'])
+        self.assertEqual(workspace.snapshots(self.path), [revision])
+        self.assertEqual(discovery.history.load(self.path, 'set'), [selection])
+        self.assertEqual(discovery.history.load(self.path, 'run'), [prior['membership_run']])
+        self.assertEqual(discovery.history.load(self.path, 'analysis'), [run])
+        self.assertEqual(discovery.export_run(self.path, run), prior)
+        self.assertNotIn(b'test-only', self.path.read_bytes())
+        self.assertTrue(audit(self.path)['ok'])
+        self.assertNotIn('test-only', self.out.getvalue() + self.err.getvalue())
+        self.serve.assert_not_called()
+
     def test_missing_ui_or_rejected_bind_stops_without_publishing(self):
         args = ['-d', DOMAIN, '-u', 'Ada']
         with patch('cashewf.cli.main._password', return_value='test-only') as prompt:
             self.built.return_value = False
             self.assertEqual(main(args), 1)
             prompt.assert_not_called()
+            self.assertFalse(self.path.exists())
             self.built.return_value = True
             error = AuthenticationError('CSH-AUTH-002', 'Authentication rejected.')
             with patch('cashewf.cli.main.read_observations', side_effect=error) as reader:
                 self.assertEqual(main(args), 1)
                 reader.assert_called_once()
         self.assertIn('CSH-AUTH-002', self.err.getvalue())
-        self.assertFalse(self.path.exists())
+        self.assertEqual(discovery.collections(self.path), [])
+        self.assertEqual(discovery.history.load(self.path, 'set'), [])
+        failure, = workspace.failures(self.path)
+        self.assertEqual(failure['status'], 'Authentication rejected')
+        self.assertNotIn(b'test-only', self.path.read_bytes())
         self.serve.assert_not_called()
 
     def test_legacy_observation_stays_separate_and_unmodified(self):
         main([])
         record = observation()
         legacy = {key: value for key, value in record.items()
-                  if key not in ('domain_guid', 'identity_guid', 'forest_root', 'trusts')}
+                  if key not in ('domain_guid', 'identity_guid', 'forest_root', 'trusts',
+                                 'relationships', 'unresolved_memberships', 'gpo_links',
+                                 'permission_records', 'unresolved_permissions', 'gpos')}
         legacy['schema_version'] = 1
         first = workspace.store_revision(self.path, workspace.validate_live(legacy), DOMAIN, 'ldaps_base')
         discovery.save_scan(self.path, record)
@@ -223,6 +300,23 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             discovery.observations(self.path, first, current['id'], 0, 10)
         self.assertTrue(audit(self.path)['ok'])
+
+    def test_conflicting_shortcut_options_are_rejected_without_network(self):
+        for argv in (
+            ['-d', DOMAIN, '-u', 'Ada', '--all', '--object-dn', GROUP],
+            ['-d', DOMAIN, '-u', 'Ada', '--discover', '--dc', 'dc.lab.test'],
+            ['collect', '--dc', 'dc.lab.test', '--domain', DOMAIN,
+             '--username', 'Ada', '--all', '--object-dn', GROUP],
+        ):
+            with self.subTest(argv=argv), patch('cashewf.cli.main._password') as prompt, patch(
+                'cashewf.cli.main.read_domain'
+            ) as inventory, patch('cashewf.cli.main.read_observations') as scoped:
+                self.assertEqual(main(argv), 2)
+                prompt.assert_not_called()
+                inventory.assert_not_called()
+                scoped.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.serve.assert_not_called()
 
     def test_invalid_login_and_wrong_account_never_publish(self):
         for args in (['-d', DOMAIN], ['-u', 'Ada'], ['-d', DOMAIN, '-u', 'Ada', 'demo']):
@@ -235,3 +329,76 @@ class DashboardTests(unittest.TestCase):
         provider.assert_not_called()
         self.assertFalse(self.path.exists())
         self.serve.assert_not_called()
+
+    def test_failed_attempts_preserve_previous_scans_offline(self):
+        record = observation(group=True)
+        args = ['-d', DOMAIN, '-u', 'Ada']
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', side_effect=[
+                record, CollectionError('CSH-LDAP-002', 'Interrupted read.'),
+                CollectionError('CSH-LDAP-005', 'Access denied.'), KeyboardInterrupt(),
+            ]
+        ):
+            self.assertEqual([main(args) for _ in range(4)], [0, 1, 1, 130])
+        self.assertEqual([row['status'] for row in workspace.failures(self.path)],
+                         ['Interrupted', 'Access denied', 'Collection failed'])
+        with patch('cashewf.cli.main.read_observations') as network:
+            self.assertEqual(main([]), 0)
+            network.assert_not_called()
+        scan, = discovery.collections(self.path)
+        self.assertEqual(scan['status'], 'Completed within scope')
+        self.assertEqual(discovery.overview(self.path, scan['id'])['counts'], {'user': 1, 'group': 1})
+        self.assertTrue(audit(self.path)['ok'])
+
+    def test_history_and_exports_have_the_observed_account(self):
+        args = ['-d', DOMAIN, '-u']
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', side_effect=[
+                observation(), observation('Lin', OTHER_GUID, second=1), observation(second=2),
+            ]
+        ):
+            for login in ('Ada', 'Lin', 'Ada'):
+                self.assertEqual(main([*args, login]), 0)
+        scans = discovery.collections(self.path)
+        self.assertEqual([s['identity_guid'] for s in scans], [ACCOUNT_GUID, OTHER_GUID, ACCOUNT_GUID])
+        self.assertEqual(len({s['id'] for s in scans}), 3)
+        self.assertEqual({s['status'] for s in scans}, {'Partial'})
+        for scan in scans:
+            overview = discovery.overview(self.path, scan['id'])
+            self.assertTrue(overview['analysis_available'])
+            # Membership was collected and observed empty: zero is a measurement,
+            # not a missing input.
+            self.assertEqual(overview['finding_count'], 0)
+            report = discovery.report(self.path, scan['id'])
+            self.assertEqual(report['context']['domain_guid'], DOMAIN_GUID)
+            self.assertEqual(report['context']['identity_guid'], scan['identity_guid'])
+            self.assertEqual(report['context']['started_at'], scan['started_at'])
+            output = discovery.report_csv(report)
+            row, = csv.DictReader(io.StringIO(output))
+            self.assertEqual(scan['membership_records'], 0)
+            self.assertIsNone(scan['permission_records'])
+            self.assertEqual(report['context']['membership_records'], 0)
+            self.assertIsNone(report['context']['permission_records'])
+            self.assertEqual(row['membership_records'], '0')
+            self.assertEqual(row['permission_records'], 'unavailable')
+            self.assertEqual(row['identity_name'], row['name'])
+            self.assertNotIn('test-only', json.dumps(report) + output)
+        self.assertNotIn('test-only', self.err.getvalue() + self.out.getvalue())
+
+    def test_other_domain_and_similar_names_do_not_establish_relationship(self):
+        first = observation()
+        first['forest_root'] = 'DC=independent,DC=test'
+        second = observation(domain_guid=OTHER_GUID)
+        second['domain'] = second['controller'] = 'child.lab.test'
+        second['scope'] = [dn.replace(BASE, 'DC=child,' + BASE) for dn in second['scope']]
+        second['objects'][0]['dn'] = second['scope'][0]
+        second['not_observed'] = second['scope'][1:]
+        for row in (first, second):
+            discovery.save_scan(workspace.managed_path(), row)
+        child, parent = discovery.collections(self.path)
+        self.assertIsNone(child['forest_root'])
+        self.assertEqual(child['trusts'], [])
+        self.assertEqual(parent['forest_root'], 'DC=independent,DC=test')
+        for kind in ('objects', 'memberships', 'findings'):
+            with self.assertRaises(ValueError):
+                discovery.observations(self.path, parent['id'], child['id'], 0, 25, kind)

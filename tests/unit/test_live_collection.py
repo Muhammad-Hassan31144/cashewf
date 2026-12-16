@@ -14,9 +14,13 @@ from cashewf.storage.audit import audit
 
 HOST = 'dc.lab.test'
 DOMAIN = 'lab.test'
+BASE = 'DC=lab,DC=test'
 DN = 'CN=Example,OU=People,DC=lab,DC=test'
 MISSING = 'CN=Missing,OU=People,DC=lab,DC=test'
+USER_DN = 'CN=User,OU=People,DC=lab,DC=test'
 OBJECT_ID = '00112233-4455-6677-8899-aabbccddeeff'
+USER_ID = '11112233-4455-6677-8899-aabbccddeeff'
+DOMAIN_ID = '22112233-4455-6677-8899-aabbccddeeff'
 TIME = '2026-01-02T03:04:05+00:00'
 
 
@@ -32,23 +36,32 @@ class LiveCollectionTests(unittest.TestCase):
         conn.bind.return_value = True
 
         def search(dn, query, *, search_scope, attributes, **limits):
-            self.assertEqual(query, '(objectClass=*)')
-            self.assertEqual(search_scope, 'BASE')
-            self.assertEqual(limits, {'size_limit': 1, 'time_limit': 5})
             conn.result = {'result': 0}
-            if not dn:
-                self.assertEqual(attributes, ['defaultNamingContext'])
-                raw = {'defaultNamingContext': [domain_context]}
+            if fault and dn != '':
+                raise fault
+            if dn == '':
+                self.assertEqual(search_scope, 'BASE')
+                raw = {'defaultNamingContext': [domain_context],
+                       'rootDomainNamingContext': [b'DC=lab,DC=test']}
+            elif search_scope == 'SUBTREE':
+                self.assertEqual((dn, query), (BASE, '(&(objectClass=user)(userPrincipalName=user@lab.test))'))
+                raw = {'objectGUID': [UUID(USER_ID).bytes_le], 'objectClass': [b'user'],
+                       'name': [b'User'], 'userPrincipalName': [b'user@lab.test'],
+                       'objectSid': [b'S-1-5-21-1-2-3-1105']}
+                dn = USER_DN
             elif dn == MISSING:
                 conn.result = {'result': 32}
                 return False
-            else:
-                self.assertEqual(dn, DN)
-                self.assertEqual(attributes, ['objectGUID', 'objectClass', 'name'])
-                if fault:
-                    raise fault
+            elif dn == DN:
                 raw = {'objectGUID': [UUID(OBJECT_ID).bytes_le],
-                       'objectClass': [b'person', b'user'], 'name': [b'Example']}
+                       'objectClass': [b'person', b'user'], 'name': [b'Example'],
+                       'objectSid': [b'S-1-5-21-1-2-3-1106'],
+                       'memberOf': [b'CN=Group,DC=lab,DC=test']}
+            elif dn == BASE:
+                raw = {'objectGUID': [UUID(DOMAIN_ID).bytes_le],
+                       'objectSid': [b'S-1-5-21-1-2-3']}
+            else:
+                self.fail(f'unexpected read: {dn}')
             conn.response = [{'type': 'searchResEntry', 'dn': dn, 'raw_attributes': raw}]
             return True
 
@@ -63,13 +76,15 @@ class LiveCollectionTests(unittest.TestCase):
         conn = self.connection()
         result = self.collect(lambda: conn, [DN, MISSING])
         self.assertEqual(result['not_observed'], [MISSING])
-        self.assertEqual(result['objects'][0]['id'], OBJECT_ID)
+        observed = {item['id'] for item in result['objects']}
+        self.assertIn(OBJECT_ID, observed)
+        self.assertIn(USER_ID, observed)
         self.assertEqual(result['coverage'], 'partial')
         conn.bind.assert_called_once()
         conn.unbind.assert_called_once()
         with closing(workspace.connect(self.path)) as db:
-            evidence_id = db.execute('SELECT evidence_id FROM ad_objects WHERE dir_id=?',
-                                     (result['id'],)).fetchone()[0]
+            evidence_id = db.execute('SELECT evidence_id FROM ad_objects WHERE dir_id=? AND object_id=?',
+                                     (result['id'], OBJECT_ID)).fetchone()[0]
         record = discovery.evidence(self.path, result['id'], evidence_id)
         self.assertEqual(record['source'], 'ldaps_base')
         self.assertEqual(record['excerpt']['dn'], DN)
@@ -108,3 +123,20 @@ class LiveCollectionTests(unittest.TestCase):
             with authenticated_connection(HOST, 'user', 'test-only', provider=lambda: conn):
                 self.fail('Rejected session must never be yielded')
         conn.unbind.assert_called_once()
+
+    def test_denied_read_and_timeout_do_not_publish_or_leak(self):
+        for code, reason in [('CSH-LDAP-005', 'denied'), ('CSH-LDAP-002', 'timed out')]:
+            conn = self.connection()
+            if reason == 'denied':
+                conn.search.side_effect = None
+                conn.search.return_value = False
+                conn.result = {'result': 50, 'message': 'test-only'}
+            else:
+                conn.search.side_effect = TimeoutError('test-only')
+            with self.assertRaises(CollectionError) as exc:
+                self.collect(lambda: conn, [DN])
+            self.assertEqual(exc.exception.code, code)
+            self.assertIn(reason, str(exc.exception))
+            self.assertNotIn('test-only', str(exc.exception))
+            conn.unbind.assert_called_once()
+            self.assertEqual(workspace.snapshots(self.path), [])

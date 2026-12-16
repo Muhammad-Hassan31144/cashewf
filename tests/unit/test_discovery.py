@@ -1,6 +1,8 @@
 import concurrent.futures
 from contextlib import closing
+import csv
 from importlib.resources import files
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -136,3 +138,110 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(graph['nodes']), 2)
         self.assertEqual(graph['edges'][0]['source'], origin)
         self.assertTrue(graph['truncated'])
+
+    def test_unknown_revision_has_no_overview(self):
+        with self.assertRaises(ValueError):
+            discovery.overview(self.path, '0' * 64)
+        with self.assertRaises(ValueError):
+            discovery.report(self.path, '0' * 64)
+
+    def test_review_context_type_filter_and_bounded_details(self):
+        run = discovery.analyze(self.path, self.selection)
+        scan, = discovery.collections(self.path)
+        self.assertIsNone(scan['trusts'])
+        self.assertIsNone(scan['gpo_links'])
+        self.assertIsNone(scan['gpos'])
+        overview = discovery.overview(self.path, self.revision)
+        self.assertEqual(overview['finding_count'], 2)
+        self.assertEqual(overview['counts'], {'group': 1, 'ou': 1, 'user': 1})
+        obj, = discovery.objects(self.path, self.revision, 0, 25, 'demo-1', 'user')['items']
+        self.assertEqual(discovery.objects(self.path, self.revision, 0, 25, 'demo-1', 'ou')['total'], 0)
+        details = discovery.object_detail(self.path, self.revision, obj['id'])
+        self.assertEqual(len(details['memberships']), 1)
+        self.assertEqual(len(details['findings']), 2)
+        with self.assertRaises(ValueError):
+            discovery.object_detail(self.path, self.revision, 'missing')
+        graph = discovery.graph(self.path, run, obj['id'], permissions=True)
+        self.assertEqual([edge['kind'] for edge in graph['edges']], ['member_of', 'permission'])
+        self.assertEqual(graph['edges'][1]['effects'], ['allow', 'deny'])
+        self.assertEqual(graph['edges'][1]['status'], 'unknown')
+        self.assertEqual(len(set(graph['edges'][1]['evidence_ids'])), 2)
+        report = discovery.report(self.path, self.revision)
+        self.assertEqual(len(report['findings']), 2)
+        for finding in report['findings']:
+            self.assertEqual(finding['principal_id'], obj['id'])
+            self.assertEqual(finding['effective_access'], 'unknown')
+        self.assertIn('Read example attribute', discovery.report_csv(report))
+        report['objects'][0]['name'] = ' =1+2'
+        self.assertIn("' =1+2", discovery.report_csv(report))
+
+    def test_compare_only_categories_supplied_in_both_scans(self):
+        older = workspace.import_fixture(self.path, 'examples/membership.json')
+        discovery.analyze(self.path, self.selection)
+        discovery.analyze(self.path, history.register(self.path, older, ['demo-1']))
+        for before, after in [(older, self.revision), (self.revision, older)]:
+            diff = discovery.observations(self.path, before, after, 0, 25, 'findings')
+            self.assertEqual(diff['missing_inputs'], ['permissions'])
+            row, = diff['items']
+            self.assertEqual(row['status'].lower(), 'unchanged')
+            self.assertIsNone(row['before']['permission'])
+            self.assertIsNone(row['after']['permission'])
+
+    def test_export_preserves_context_even_without_objects_or_analysis(self):
+        revision = workspace.import_payload(self.path, workspace.validate({
+            'schema_version': 1, 'domain': 'demo.invalid', 'objects': [],
+        }))
+        report = discovery.report(self.path, revision)
+        self.assertFalse(report['analysis_available'])
+        self.assertEqual(report['objects'], [])
+        row, = csv.DictReader(io.StringIO(discovery.report_csv(report)))
+        self.assertEqual(row['record'], 'context')
+        self.assertEqual(row['analysis_available'], 'False')
+        self.assertEqual(row['domain_id'], 'demo.invalid')
+        for field in ('membership_records', 'permission_records'):
+            self.assertIsNone(report['context'][field])
+            self.assertEqual(row[field], 'unavailable')
+        self.assertEqual(row['effective_access'], 'unknown')
+
+    def test_missing_analysis_is_not_an_empty_result(self):
+        other = workspace.import_fixture(self.path, 'examples/membership.json')
+        discovery.analyze(self.path, self.selection)
+        self.assertIsNone(discovery.overview(self.path, other)['finding_count'])
+        obj = discovery.objects(self.path, other, 0, 1)['items'][0]
+        self.assertFalse(discovery.object_detail(self.path, other, obj['id'])['analysis_available'])
+        diff = discovery.observations(self.path, other, self.revision, 0, 25, 'findings')
+        self.assertTrue(diff['missing_analysis'])
+        self.assertEqual(diff['items'], [])
+
+    def test_single_permission_record_does_not_establish_access(self):
+        data = json.loads(files('cashewf.application').joinpath('membership.json').read_text())
+        data['permission_records'] = data['permission_records'][:1]
+        revision = workspace.import_payload(self.path, workspace.validate(data))
+        discovery.analyze(self.path, history.register(self.path, revision, ['demo-1']))
+        report = discovery.report(self.path, revision)
+        finding, = [row for row in report['findings'] if row['permission']]
+        self.assertEqual(finding['effects'], ['allow'])
+        self.assertEqual(finding['status'], 'observed')
+        self.assertEqual(finding['effective_access'], 'unknown')
+        rows = csv.DictReader(io.StringIO(discovery.report_csv(report)))
+        row, = [item for item in rows if item['permission']]
+        self.assertEqual(row['source_id'], finding['principal_id'])
+        self.assertEqual(row['target_id'], finding['target_id'])
+        self.assertEqual(row['effective_access'], 'unknown')
+
+    def test_diffs_are_on_demand_and_do_not_claim_revocation(self):
+        discovery.analyze(self.path, self.selection)
+        data = json.loads(files('cashewf.application').joinpath('membership.json').read_text())
+        data['permission_records'] = []
+        data['relationships'] = []
+        later = workspace.import_payload(self.path, workspace.validate(data))
+        discovery.analyze(self.path, history.register(self.path, later, ['demo-1']))
+        self.assertEqual(discovery.overview(self.path, later)['finding_count'], 0)
+        context = discovery.report(self.path, later)['context']
+        self.assertEqual((context['membership_records'], context['permission_records']), (0, 0))
+        for kind, count in [('memberships', 1), ('findings', 2)]:
+            diff = discovery.observations(self.path, self.revision, later, 0, 10, kind)
+            self.assertEqual(diff['missing_inputs'], [])
+            self.assertEqual(diff['total'], count)
+            self.assertEqual({row['status'].lower() for row in diff['items']}, {'not_observed'})
+        self.assertEqual(history.load(self.path, 'comparison'), [])

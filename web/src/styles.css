@@ -60,3 +60,11 @@ small { display: block; color: var(--secondary); }
 .search label { flex: 1; max-width: 36rem; min-width: min(100%, 13rem); }
 .search input { min-width: 0; width: 100%; }
 .search input::placeholder { color: var(--secondary); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 18px 0; }
+.metrics button { text-align: left; padding: 14px; }
+.metrics strong { display: block; color: #5eead4; font-size: 1.8rem; }
+.object-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+button:hover:enabled { border-color: var(--accent); }
+button[aria-current], button[aria-pressed=true] { background: #39312d; color: #ffd4a9; }
+.search label:nth-child(2) { flex: 0 1 180px; }
+@media (max-width: 900px) { .object-layout { grid-template-columns: 1fr; } .object-layout aside { order: -1; } }

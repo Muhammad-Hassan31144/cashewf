@@ -30,7 +30,7 @@ class LDAPSProviderTests(unittest.TestCase):
             check=True, capture_output=True, timeout=15,
         )
 
-    def connect(self, hostname: str, *, trust: bool) -> tuple[str, list[str]]:
+    def connect(self, hostname: str, *, trust: bool, tls_name: str | None = None) -> tuple[str, list[str]]:
         import ldap3
         from ldap3.protocol.rfc4511 import LDAPMessage
         from pyasn1.codec.ber import decoder, encoder
@@ -88,7 +88,8 @@ class LDAPSProviderTests(unittest.TestCase):
             observed = executor.submit(peer, listener)
             env = {'SSL_CERT_FILE': str(self.cert)} if trust else {}
             with patch('ldap3.Server', side_effect=server), patch.dict(os.environ, env):
-                outcome = login(hostname, 'synthetic-user', 'synthetic-password')
+                outcome = login(hostname, 'synthetic-user', 'synthetic-password',
+                                tls_name=tls_name)
             operations = observed.result(timeout=10)
         self.assertFalse(outcome.ok)
         self.assertNotIn('synthetic', repr(outcome))
@@ -105,3 +106,9 @@ class LDAPSProviderTests(unittest.TestCase):
 
     def test_hostname_mismatch_prevents_ldap_bind(self):
         self.assertEqual(self.connect('127.0.0.1', trust=True), ('CSH-AUTH-004', []))
+
+    def test_ip_override_uses_supplied_certificate_name(self):
+        self.assertEqual(
+            self.connect('127.0.0.1', trust=True, tls_name='localhost'),
+            ('CSH-AUTH-002', ['bindRequest', 'unbindRequest']),
+        )

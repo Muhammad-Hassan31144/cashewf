@@ -1,5 +1,11 @@
 """Loopback-only, read-only workspace API and dashboard host."""
-from contextlib import closing
+from contextlib import closing, ExitStack
+import errno
+import hashlib
+import os
+import socket
+import struct
+import sys
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from cashewf.application import discovery
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connect, failures
 
 ASSET = re.compile(r'/assets/[a-zA-Z0-9_.-]+')
 IDENTIFIER = re.compile(r'[a-f0-9]{64}')
@@ -29,10 +35,12 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         raise ValueError('repeated query parameter')
     allowed = {
         '/api/runs': ('revision',), '/api/collections': (),
-        '/api/objects': ('revision', 'offset', 'limit', 'q'),
-        '/api/observations': ('before', 'after', 'offset', 'limit'),
+        '/api/overview': ('revision',), '/api/object': ('revision', 'id'),
+        '/api/export': ('revision', 'format'),
+        '/api/objects': ('revision', 'offset', 'limit', 'q', 'type'),
+        '/api/observations': ('before', 'after', 'offset', 'limit', 'kind'),
         '/api/identities': ('run',), '/api/findings': ('run', 'origin', 'offset', 'limit', 'status'),
-        '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit'),
+        '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit', 'permissions'),
         '/api/compare': ('before', 'after', 'offset', 'limit'),
     }
     if route not in allowed:
@@ -45,16 +53,25 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
             revision = _id(params['revision']) if 'revision' in params else None
             return {'items': discovery.list_runs(workspace, revision)}
         case '/api/collections':
-            return {'items': discovery.collections(workspace)}
+            return {'items': discovery.collections(workspace), 'failures': failures(workspace)}
+        case '/api/overview':
+            return discovery.overview(workspace, _id(params.get('revision', '')))
+        case '/api/object':
+            return discovery.object_detail(workspace, _id(params.get('revision', '')), params.get('id', ''))
+        case '/api/export':
+            if params.get('format') not in ('json', 'csv'):
+                raise ValueError('invalid export format')
+            return discovery.report(workspace, _id(params.get('revision', '')))
         case '/api/objects':
             return discovery.objects(
                 workspace, _id(params.get('revision', '')), int(params.get('offset', 0)),
-                int(params.get('limit', discovery.LIMIT)), params.get('q', ''),
+                int(params.get('limit', discovery.LIMIT)), params.get('q', ''), params.get('type', ''),
             )
         case '/api/observations':
             return discovery.observations(
                 workspace, _id(params.get('before', '')), _id(params.get('after', '')),
                 int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT)),
+                params.get('kind', 'objects'),
             )
         case '/api/identities':
             return {'items': discovery.identities(workspace, _id(params.get('run', '')))}
@@ -66,9 +83,11 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         case '/api/inspect':
             return discovery.inspect(workspace, _id(params.get('run', '')), _id(params.get('id', '')))
         case '/api/graph':
+            if params.get('permissions') not in (None, '1'):
+                raise ValueError('invalid relationship filter')
             return discovery.graph(
                 workspace, _id(params.get('run', '')), params.get('origin', ''),
-                int(params.get('limit', discovery.LIMIT)),
+                int(params.get('limit', discovery.LIMIT)), permissions='permissions' in params,
             )
         case '/api/compare':
             return discovery.compare_page(
@@ -136,7 +155,11 @@ def create_server(
                         self._json({'error': 'Missing or invalid session token.'}, 401)
                         return
                     query = parse_qs(target.query, keep_blank_values=True, max_num_fields=5)
-                    self._json({'schema_version': 1, **_dispatch(workspace, path, query)})
+                    result = _dispatch(workspace, path, query)
+                    if path == '/api/export' and query.get('format') == ['csv']:
+                        self._reply(discovery.report_csv(result).encode(), 200, 'text/csv; charset=utf-8')
+                    else:
+                        self._json({'schema_version': 1, **result})
                     return
                 if path != '/' and not ASSET.fullmatch(path):
                     raise LookupError('unknown asset')
@@ -161,7 +184,7 @@ def create_server(
             except Exception:
                 self._json({'error': 'Workspace query failed.'}, 500)
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = DashboardServer(('127.0.0.1', port), Handler)
     return server, token
 
 
@@ -172,11 +195,71 @@ def _open(url: str) -> None:
         pass  # The terminal also displays the local URL for headless hosts.
 
 
+def _same_user(peer):
+    credentials = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+    return struct.unpack('iII', credentials)[1] == os.geteuid()
+
+
+class DashboardServer(ThreadingHTTPServer):
+    # A Linux abstract socket lets a second launch reopen this board without
+    # storing a URL or token on disk. It lives only as long as the server.
+    local_socket = None
+
+    def service_actions(self):
+        if self.local_socket is None:
+            return
+        try:
+            peer, _ = self.local_socket.accept()
+            with peer:
+                if _same_user(peer):
+                    peer.sendall(self.url.encode('ascii'))
+        except OSError:
+            pass  # Normally no second launch is waiting on this nonblocking socket.
+
+
+def _reuse(server, channel, workspace):
+    path = Path(workspace).resolve()
+    digest = hashlib.sha256(os.fsencode(path)).hexdigest()
+    address = f'\0cashewf-board-v2-{os.geteuid()}-{digest}'
+    try:
+        channel.bind(address)
+        channel.listen(4)
+        channel.setblocking(False)
+        server.local_socket = channel
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            return None
+        try:
+            channel.settimeout(2)
+            channel.connect(address)
+            if _same_user(channel):
+                with channel.makefile('rb') as stream:
+                    url = stream.read(128).decode('ascii')
+                if re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]{1,5}/#session=[\w-]{43}', url):
+                    return url
+        except (OSError, UnicodeError):
+            pass
+    return None
+
+
 def serve(workspace: str | Path, port: int = 0, *, open_browser: bool = False) -> None:
-    server, token = create_server(workspace, port)
-    with server:
-        url = f'http://127.0.0.1:{server.server_port}/#session={token}'
-        print(url, flush=True)
+    try:
+        server, token = create_server(workspace, port)
+    except OSError as exc:
+        if not port or exc.errno != errno.EADDRINUSE:
+            raise
+        print('Dashboard port in use. Selecting an available local port.', file=sys.stderr)
+        server, token = create_server(workspace)
+    with server, ExitStack() as stack:
+        server.url = f'http://127.0.0.1:{server.server_port}/#session={token}'
+        if open_browser and not port and sys.platform == 'linux':
+            channel = stack.enter_context(socket.socket(socket.AF_UNIX))
+            existing = _reuse(server, channel, workspace)
+            if existing:
+                print(existing, flush=True)
+                _open(existing)
+                return
+        print(server.url, flush=True)
         if open_browser:
-            Thread(target=_open, args=(url,), daemon=True).start()
+            Thread(target=_open, args=(server.url,), daemon=True).start()
         server.serve_forever()

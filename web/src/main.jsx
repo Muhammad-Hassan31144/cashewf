@@ -44,7 +44,119 @@ function Select({ label, value, onChange, choices, empty }) {
   </label>;
 }
 
-function Inspector({ run, finding }) {
+function FindingText({ item }) {
+  return <>
+    <strong>{item.source} → {item.target}</strong>
+    <small>{item.permission ? item.permission + ' · ' + item.effects.join(' / ') : 'Member of'}
+      {' · '}{item.interpretation}</small>
+    {item.principal_id !== item.source_id && <small>Reviewed for {item.principal}</small>}
+  </>;
+}
+
+function Downloads({ scan }) {
+  const [message, setMessage] = useState('');
+  async function download(format) {
+    setMessage('Preparing export…');
+    try {
+      const params = new URLSearchParams({ revision: scan.id, format });
+      const reply = await fetch('/api/export?' + params, { headers: { Authorization: 'Bearer ' + session } });
+      if (!reply.ok) throw new Error();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await reply.blob());
+      link.download = 'cashewf-' + (scan.started_at?.slice(0, 10) || 'fixture') + '.' + format;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      setMessage('');
+    } catch {
+      setMessage('Export unavailable. Check that Cashewf is running.');
+    }
+  }
+  return <div className="actions">
+    <button onClick={() => download('json')}>Export JSON</button>
+    <button onClick={() => download('csv')}>Export CSV</button>
+    <small role="status">{message}</small>
+  </div>;
+}
+
+const objectTypes = [
+  { id: 'user', name: 'Users' }, { id: 'group', name: 'Groups' },
+  { id: 'computer', name: 'Computers' }, { id: 'ou', name: 'Organizational units' },
+  { id: 'container', name: 'Containers' }, { id: 'gpo', name: 'Group Policy objects' },
+];
+
+function hasReviewInputs(scan) {
+  return scan.membership_records != null || scan.permission_records != null;
+}
+
+const unavailableReview = 'Authorization review unavailable. This scan contains no membership or permission inputs.';
+
+function Overview({ scan, browse }) {
+  const result = useQuery('overview', { revision: scan.id });
+  return <>
+    <section className="panel">
+      <h2>{scan.domain_id} · {scan.identity_name ?? (scan.started_at ? 'Unknown account' : 'Synthetic fixture')}</h2>
+      <p>{scan.status} · {scan.ended_at ? new Date(scan.ended_at).toLocaleString() : 'Collection time unavailable'}</p>
+      <Result response={result}>{({ counts, finding_count, findings }) => <>
+        <p>Objects observed in this scan. Directory totals are unknown.</p>
+        <div className="metrics">
+          {objectTypes.map(({ id, name }) => <button key={id} onClick={() => browse(id)}>
+            <strong>{counts[id] ?? 0}</strong>{name}
+          </button>)}
+        </div>
+        <h3>{!hasReviewInputs(scan) ? 'Authorization review unavailable'
+          : finding_count == null ? 'No saved default analysis' : 'Findings · ' + finding_count}</h3>
+        <p>Membership records supplied · {scan.membership_records ?? 'Unavailable'}<br />
+          Permission records supplied · {scan.permission_records ?? 'Unavailable'}</p>
+        {findings.map((item, i) => <p key={i}><FindingText item={item} /></p>)}
+        {finding_count > 5 && <p>Showing five results. Open Findings to review the full analysis.</p>}
+        <small>Membership and permission records alone cannot establish effective access.</small>
+      </>}</Result>
+      <Downloads scan={scan} />
+    </section>
+    <DomainRelationships scan={scan} />
+  </>;
+}
+
+function ObjectDetail({ scan, id, select }) {
+  const response = useQuery('object', { revision: scan.id, id });
+  return <aside className="panel">
+    <div className="actions"><h2>Object details</h2><button onClick={() => select('')}>Close</button></div>
+    <Result response={response}>{(item) => <>
+      <h3>{item.name}</h3>
+      <dl>{[['Type', item.type], ['Object ID', id], ['DN', item.dn], ['SID', item.sid],
+            ['Observed', item.observed_at], ['Collecting account', scan.identity_name]].map(([title, value]) =>
+        value && <div key={title}><dt>{title}</dt><dd>{value}</dd></div>)}</dl>
+      <h3>Observed memberships</h3>
+      {item.memberships.length ? item.memberships.map((edge, index) => <p key={index}>
+        <button className="link" onClick={() => select(edge.related)}>{edge.source} → {edge.target}</button>
+      </p>) : <p>{scan.membership_records == null ? 'Membership data unavailable.'
+        : 'No membership records for this object in the supplied data.'}</p>}
+      <h3>Associated findings</h3>
+      {item.findings.length ? item.findings.map((finding, index) => <p key={index}>
+        <FindingText item={finding} /><small>{finding.limitations.join(' ')}</small>
+      </p>) : <p>{!hasReviewInputs(scan) ? unavailableReview
+        : item.analysis_available ? 'No associated findings in the default analysis.' : 'No saved default analysis.'}</p>}
+      {item.truncated && <p>Showing up to 100 items per section.</p>}
+    </>}</Result>
+  </aside>;
+}
+
+function Failures({ items }) {
+  if (!items.length) return null;
+  return <section className="panel">
+    <h2>Unsuccessful attempts · {items.length}</h2>
+    <p>These are unverified requests across this workspace. No directory observations were published.</p>
+    <table>
+      <thead><tr><th>Time</th><th>Requested domain</th><th>Requested account</th><th>Outcome</th></tr></thead>
+      <tbody>{items.map((item, i) => <tr key={i}>
+        <td>{new Date(item.started_at).toLocaleString()}</td><td>{item.requested_domain}</td>
+        <td>{item.requested_account}</td><td>{item.status}</td>
+      </tr>)}</tbody>
+    </table>
+  </section>;
+}
+
+function Inspector({ run, finding, scan }) {
   const record = useQuery(finding ? 'inspect' : null, { run, id: finding });
   return <aside className="panel">
     <h2>Evidence inspector</h2>
@@ -52,21 +164,21 @@ function Inspector({ run, finding }) {
       <h3>{data.summary}</h3>
       <dl>
         <dt>Status</dt><dd>{data.status}</dd>
-        <dt>Origin</dt><dd>{data.origin_principal_id}</dd>
-        <dt>Target</dt><dd>{data.target_object_id}</dd>
+        <dt>Collected by</dt><dd>{scan.identity_name ?? 'Unavailable'}</dd>
+        <dt>Assessed principal</dt><dd>{data.details.principal}</dd>
+        <dt>Observed relationship</dt><dd><FindingText item={data.details} /></dd>
         {data.critical_asset && <><dt>Critical asset source</dt><dd>{data.critical_asset_source}</dd></>}
       </dl>
       {data.limitations.map((text) => <p key={text}>{text}</p>)}
       {data.evidence.map((item) => <details key={item.id} open>
         <summary>{item.source} · {item.coverage}</summary>
-        <p className="identifier">{item.id}</p>
         <pre>{JSON.stringify(item.excerpt, null, 2)}</pre>
       </details>)}
     </>}</Result> : <p>Select a finding to inspect its evidence.</p>}
   </aside>;
 }
 
-function Discovery({ run, identities }) {
+function Discovery({ run, identities, scan }) {
   const [origin, setOrigin] = useState('');
   const [status, setStatus] = useState('');
   const [finding, setFinding] = useState('');
@@ -104,36 +216,42 @@ function Discovery({ run, identities }) {
           </tr>)}</tbody>
         </table>
         <Pager total={total} offset={offset} setOffset={setOffset} />
-      </> : <p>{origin || status ? 'No findings match these filters.' : 'This run has no findings.'}</p>}</Result>
+      </> : <p>{!hasReviewInputs(scan) ? unavailableReview
+        : origin || status ? 'No findings match these filters.' : 'No findings in the supplied evidence.'}</p>}</Result>
     </section>
-    <Inspector run={run} finding={finding} />
+    <Inspector scan={scan} run={run} finding={finding} />
   </div>;
 }
 
-function RelationshipGraph({ run, identities }) {
+function RelationshipGraph({ run, identities, scan }) {
+  const [selected, select] = useState('');
+  const [limit, setLimit] = useState(12);
   const [origin, setOrigin] = useState(identities[0]?.id ?? '');
-  const result = useQuery(origin ? 'graph' : null, { run, origin });
+  const result = useQuery(origin ? 'graph' : null, { run, origin, limit, permissions: 1 });
   return <section className="panel">
     <h2>Observed relationships</h2>
-    <Select label="Focus identity" value={origin} onChange={setOrigin}
+    <Select label="Focus identity" value={origin} onChange={(id) => { setOrigin(id); select(''); setLimit(12); }}
       choices={identities} empty="Select an assessed identity" />
     {origin && <Result response={result}>{({ nodes, edges, coverage, truncated }) => {
       const names = new Map(nodes.map(({ id, name }) => [id, name]));
       return <>
-        <p>Coverage <strong>{coverage}</strong>{truncated && <span className="warning">First 100 edges shown</span>}</p>
+        <p>Coverage <strong>{coverage}</strong>{truncated && <span className="warning">Showing the first {limit} edges</span>}</p>
         {edges.length ? <>
           <Suspense fallback={<p role="status">Loading graph…</p>}>
-            <GraphCanvas nodes={nodes} edges={edges} origin={origin} />
+            <GraphCanvas nodes={nodes} edges={edges} origin={origin} select={select} />
           </Suspense>
-          <p>Arrows show observed membership.</p>
+          <p>Select a node to inspect it. Solid arrows show recorded membership. Dashed arrows show permission records. Nested membership is derived by following multiple edges. Effective access remains unknown.</p>
+          {truncated && limit < 100 && <button onClick={() => setLimit(Math.min(100, limit + 20))}>Show more relationships</button>}
+          {selected && <ObjectDetail key={selected} scan={scan} id={selected} select={select} />}
           <ul className="relationships" aria-label="Observed member-of relationships">
-          {edges.map(({ source, target, evidence_id }) => <li key={evidence_id}>
-            <span className="node" title={source}>{names.get(source)}</span>
-            <span className="edge">member of <span aria-hidden="true">→</span></span>
-            <span className="node" title={target}>{names.get(target)}</span>
+          {edges.map(({ source, target, evidence_id, kind, permission, effects, status }) => <li key={evidence_id}>
+            <button className="node" onClick={() => select(source)}>{names.get(source)}</button>
+            <span className="edge">{kind === 'member_of' ? 'member of' : permission + ' · ' + effects.join(' / ')}
+              {status === 'unknown' && ' · conflicting records'} <span aria-hidden="true">→</span></span>
+            <button className="node" onClick={() => select(target)}>{names.get(target)}</button>
           </li>)}
           </ul>
-        </> : <p>No membership edges were observed for this identity.</p>}
+        </> : <p>{hasReviewInputs(scan) ? 'No relationships were recorded for this identity.' : unavailableReview}</p>}
       </>;
     }}</Result>}
   </section>;
@@ -147,29 +265,36 @@ function Pager({ total, offset, setOffset }) {
   </div>;
 }
 
-function Objects({ scan }) {
+function Objects({ scan, initialType }) {
+  const [selected, setSelected] = useState('');
+  const [type, setType] = useState(initialType);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const q = search.trim();
-  const response = useQuery('objects', { revision: scan.id, offset, limit: 25, q });
+  const response = useQuery('objects', { revision: scan.id, offset, limit: 25, q, type });
   function changeSearch(value) {
     setSearch(value);
+    setSelected('');
     setOffset(0);
   }
-  return <section className="panel">
-    <div className="actions search" role="search">
+  return <div className={selected ? 'object-layout' : ''}>
+    <section className="panel">
+    <div className="actions search"  role="search">
       <label>Search this scan
         <input type="search" maxLength={256} value={search} placeholder="Name, type, DN or object ID"
           onChange={(event) => changeSearch(event.target.value)} />
       </label>
-      <button disabled={!search} onClick={() => changeSearch('')}>Clear</button>
+      <Select label="Object type" choices={objectTypes} empty="All types" value={type}
+        onChange={(value) => { setType(value); changeSearch(search); }} />
+      <button disabled={!search && !type} onClick={() => { setType(''); changeSearch(''); }}>Clear</button>
     </div>
     <Result response={response}>{({ items, total }) => <>
       <h2 aria-live="polite">Directory objects · {total}</h2>
       {items.length ? <table>
         <thead><tr><th>Name</th><th>Type</th><th>Distinguished name</th></tr></thead>
         <tbody>{items.map((item) => <tr key={item.id}>
-          <td><details><summary>{item.name}</summary><span className="identifier">{item.id}</span></details></td>
+          <td><button className="link" aria-pressed={selected === item.id}
+            onClick={() => setSelected(item.id)}>{item.name}</button></td>
           <td>{item.type}</td><td>{item.dn ?? 'Unavailable'}</td>
         </tr>)}</tbody>
       </table> : <p>{q ? 'No matching objects in this scan.' : 'No objects observed.'}</p>}
@@ -179,48 +304,64 @@ function Objects({ scan }) {
       <summary>Requested but not observed · {scan.not_observed.length}</summary>
       <ul>{scan.not_observed.map((dn) => <li key={dn}>{dn}</li>)}</ul>
     </details>}
-  </section>;
+    </section>
+    {selected && <ObjectDetail key={selected} scan={scan} id={selected} select={setSelected} />}
+  </div>;
 }
 
 function DomainRelationships({ scan }) {
+  const observed = scan.source === 'ldaps_base';
+  const trusts = scan.trusts ?? [];
   return <section className="panel">
     <h2>Domain relationships</h2>
-    <p>Forest root reported by the directory <strong>{scan.forest_root ?? 'Unknown'}</strong></p>
-    {scan.trusts.length ? <>
-      <h3>Operator-supplied trust evidence</h3>
-      <ul className="relationships">{scan.trusts.map((trust, i) => <li key={i}>
+    <p>Domain SID <strong>{scan.domain_sid ?? 'Not collected'}</strong></p>
+    <p>Forest root reported by the directory <strong>{scan.forest_root ?? 'Not collected'}</strong></p>
+    {(scan.gpo_links != null || scan.gpos != null) && <p>
+      Group Policy links recorded: <strong>{scan.gpo_links ?? 'Not collected'}</strong>
+      {' · '}GPO metadata records: <strong>{scan.gpos ?? 'Not collected'}</strong>
+    </p>}
+    <p>Parent-child domain relationships are not inferred. Only observed trust records are shown.</p>
+    {trusts.length ? <>
+      <h3>{observed ? 'Observed trust evidence' : 'Operator-supplied trust evidence'}</h3>
+      <ul className="relationships">{trusts.map((trust, i) => <li key={i}>
         <span className="node">{scan.domain_id}</span>
         <span className="edge">{trust.direction}</span>
         <span className="node">{trust.target}</span>
       </li>)}</ul>
-    </> : <p>No trust evidence recorded for this scan.</p>}
+      {observed && <p>Trust direction and type are read from directory trust objects. Effective access across trusts is not evaluated.</p>}
+    </> : <p>{observed
+      ? 'No trust records were observed for this domain.'
+      : 'No operator-supplied trust evidence was attached to this scan.'}</p>}
+    {observed && <p>Group Policy links and metadata do not establish policy contents, security filtering or effective enforcement.</p>}
   </section>;
 }
 
-function ScanHistory({ scans, select }) {
+function ScanHistory({ scans, select, compare }) {
   return <section className="panel">
     <h2>Scan history · {scans.length}</h2>
     <table>
-      <thead><tr><th>Open scan</th><th>Source</th><th>Scope</th><th>Coverage</th></tr></thead>
+      <thead><tr><th>Open scan</th><th>Domain</th><th>Scope</th><th>Outcome</th><th>Compare</th></tr></thead>
       <tbody>{scans.map((scan) => <tr key={scan.id}>
         <td><button className="link" onClick={() => select(scan.id)}>{scan.name}</button></td>
-        <td>{scan.source === 'synthetic_fixture' ? 'Fixture' : 'LDAPS'}</td>
+        <td>{scan.domain_id}</td>
         <td>{scan.scope ? <details>
-          <summary>{scan.scope.length} selected · {scan.not_observed.length} not observed</summary>
+          <summary>{scan.scope.length} selected · {scan.not_observed?.length ?? 0} not observed</summary>
           <ul>{scan.scope.map((dn) => <li key={dn}>{dn}</li>)}</ul>
         </details> : 'Unavailable'}</td>
-        <td>{scan.coverage}</td>
+        <td>{scan.status}<small>{scan.coverage} coverage</small></td>
+        <td><button onClick={() => compare(scan.id)}>Compare</button></td>
       </tr>)}</tbody>
     </table>
   </section>;
 }
 
-function CompareScans({ scans, current }) {
-  const [before, setBefore] = useState(scans.find((item) => item.id !== current)?.id ?? '');
+function CompareScans({ scans, current, base }) {
+  const [kind, setKind] = useState('objects');
+  const [before, setBefore] = useState(base && base !== current ? base : scans.find((item) => item.id !== current)?.id ?? '');
   const [after, setAfter] = useState(current);
   const [offset, setOffset] = useState(0);
   const response = useQuery(before && after && before !== after ? 'observations' : null,
-    { before, after, offset, limit: 25 });
+    { before, after, offset, limit: 25, kind });
   return <section className="panel">
     <h2>Compare observations</h2>
     {scans.length < 2 ? <p>Save another scan of this domain to compare observations.</p> : <>
@@ -230,19 +371,28 @@ function CompareScans({ scans, current }) {
         <Select label="Second scan" choices={scans} value={after}
           onChange={(id) => { setAfter(id); setOffset(0); }} />
       </div>
-      <p>Missing data does not establish deletion. Access and coverage can differ between scans.</p>
+      <div className="actions">{['objects', 'memberships', 'findings'].map((tab) =>
+        <button key={tab} aria-pressed={kind === tab} onClick={() => { setKind(tab); setOffset(0); }}>
+          {tab[0].toUpperCase() + tab.slice(1)}</button>)}</div>
+      <p>Absence cannot establish deletion or revocation. Time, access and coverage can differ.</p>
       {before === after ? <p>Choose two different scans.</p> :
-        <Result response={response}>{({ items, total, visibility_only }) => <>
+        <Result response={response}>{({ items, total, visibility_only, missing_inputs = [], missing_analysis }) => <>
           {visibility_only && <p className="warning">Visibility comparison only. The collecting identity or scope differs.</p>}
-          <table>
+          {missing_inputs.length > 0 && <p className="warning">
+            Cannot compare {missing_inputs.join(' or ')}. One or both scans lack this evidence.
+          </p>}
+          {missing_analysis && <p>A saved default analysis is missing for one or both scans.</p>}
+          {!items.length && !missing_analysis && !missing_inputs.length && <p>No recorded observations in this category.</p>}
+          {items.length > 0 && <table>
             <thead><tr><th>First scan</th><th>Second scan</th><th>Observation</th></tr></thead>
-            <tbody>{items.map((item) => <tr key={item.object_id}>
-              {[item.before, item.after].map((obj, i) => <td key={i}>{obj ?
-                <>{obj.name} · {obj.type}<small>{obj.dn}</small></> : 'Not observed'}</td>)}
+            <tbody>{items.map((item, index) => <tr key={item.object_id ?? index}>
+              {[item.before, item.after].map((obj, i) => <td key={i}>{!obj ? 'Not observed'
+                : kind === 'memberships' ? obj : kind === 'findings' ? <FindingText item={obj} />
+                : <>{obj.name} · {obj.type}<small>{obj.dn}</small></>}</td>)}
               <td>{item.status.toLowerCase().replaceAll('_', ' ')}
-                <small>{item.changed_fields.join(', ')}</small></td>
+                <small>{item.changed_fields?.join(', ')}</small></td>
             </tr>)}</tbody>
-          </table>
+          </table>}
           <Pager total={total} offset={offset} setOffset={setOffset} />
         </>}</Result>}
     </>}
@@ -261,7 +411,7 @@ function choices(rows, key, label) {
   }));
 }
 
-function Analysis({ runs, page }) {
+function Analysis({ runs, page, scan }) {
   const [selected, setSelected] = useState('');
   const run = runs.find(({ id }) => id === selected) ?? runs[0];
   const identities = useQuery(run ? 'identities' : null, { run: run?.id });
@@ -270,14 +420,21 @@ function Analysis({ runs, page }) {
     {runs.length > 1 && <Select label="Analysis run" value={run.id} onChange={setSelected}
       choices={runs.map((item, i) => ({ id: item.id, name: '#' + (runs.length - i) + ' · ' + item.created_at }))} />}
     <Result response={identities}>{({ items }) => page === 'Findings'
-      ? <Discovery key={run.id} run={run.id} identities={items} />
-      : <RelationshipGraph key={run.id} run={run.id} identities={items} />}
+      ? <Discovery scan={scan} key={run.id} run={run.id} identities={items} />
+      : <RelationshipGraph scan={scan} key={run.id} run={run.id} identities={items} />}
     </Result>
   </>;
 }
 
-function Workspace({ collections }) {
-  const [page, setPage] = useState('Objects');
+function Workspace({ collections, failures }) {
+  const [page, setPage] = useState('Overview');
+  const [initialType, setType] = useState('');
+  const [base, setBase] = useState('');
+  function navigate(view, type = '', before = '') {
+    setPage(view);
+    setType(type);
+    setBase(before);
+  }
   const [domain, setDomain] = useState(collections[0]?.domain_key);
   const [identity, setIdentity] = useState('');
   const [selected, setSelected] = useState('');
@@ -286,8 +443,7 @@ function Workspace({ collections }) {
   const accounts = choices(records, 'identity_guid', 'identity_name');
   const scans = records.map((item, i) => {
     const time = item.started_at ? new Date(item.started_at).toLocaleString() : 'Fixture';
-    const account = accounts.find(({ id }) => id === item.identity_guid);
-    const label = account?.name ?? (item.started_at ? 'Unknown identity' : 'Synthetic');
+    const label = item.identity_name ?? (item.started_at ? 'Unknown identity' : 'Synthetic');
     return { ...item, name: '#' + (records.length - i) + ' · ' + time + ' · ' + label };
   });
   const visible = scans.filter((item) => !identity || item.identity_guid === identity);
@@ -299,12 +455,13 @@ function Workspace({ collections }) {
       <img src={logo} alt="" width="32" height="32" />
       <strong>Cashewf</strong>
       <nav aria-label="Workspace views">
-        {scan && ['Objects', 'Relationships', 'Findings', 'History', 'Compare'].map((view) => <button key={view}
-          aria-current={page === view ? 'page' : undefined} onClick={() => setPage(view)}>{view}</button>)}
+        {scan && ['Overview', 'Objects', 'Relationships', 'Findings', 'History', 'Compare'].map((view) => <button key={view}
+          aria-current={page === view ? 'page' : undefined} onClick={() => navigate(view)}>{view}</button>)}
       </nav>
     </header>
     <main>
       <h1>Discovery Board</h1>
+      {(!scan || page === 'History') && <Failures items={failures} />}
       {!scan ? <section className="panel">
         <h2>No scans yet</h2>
         <p>In an authorized environment, run <code>cashewf -d DOMAIN -u USER</code> in the terminal.</p>
@@ -320,18 +477,28 @@ function Workspace({ collections }) {
           </div>
           <p>Coverage <strong>{scan.coverage}</strong>
             {scan.domain_key.startsWith('unverified:') && ' · Legacy observation with unverified domain identity'}
-            {scan.source === 'ldaps_base' && ' · Object metadata only. Membership and effective permissions remain unknown.'}</p>
+            {scan.source !== 'ldaps_base' && ' · Synthetic sample data. No directory connection was made.'}
+            {scan.source === 'ldaps_base' && (
+              scan.membership_records == null && scan.permission_records == null
+                ? ' · Object metadata only. Membership and effective permissions remain unknown.'
+                : ` · Membership records: ${scan.membership_records ?? 'unavailable'} · Permission records: ${scan.permission_records ?? 'unavailable'}. Effective access remains unknown.`)}</p>
+          {scan.source === 'ldaps_base' && (scan.unresolved_memberships || scan.unresolved_permissions) ? <p>
+            Unresolved records · {scan.unresolved_memberships ?? 0} external memberships · {scan.unresolved_permissions ?? 0} permission trustees.
+            These records were observed but cannot be attributed to an inventoried object.
+          </p> : null}
           {scan.identity_guid && <details key={scan.id}><summary>Scan details</summary>
             <p>Domain GUID {scan.domain_key}</p><p>Account GUID {scan.identity_guid}</p>
             <p>{scan.started_at} to {scan.ended_at}</p>
           </details>}
         </section>
-        {page === 'Objects' && <Objects key={scan.id} scan={scan} />}
-        {page === 'History' && <ScanHistory scans={visible} select={(id) => { setSelected(id); setPage('Objects'); }} />}
-        {page === 'Compare' && <CompareScans key={scan.id} scans={scans} current={scan.id} />}
+        {page === 'Overview' && <Overview key={scan.id} scan={scan} browse={(type) => navigate('Objects', type)} />}
+        {page === 'Objects' && <Objects key={scan.id} scan={scan} initialType={initialType} />}
+        {page === 'History' && <ScanHistory scans={visible} select={(id) => { setSelected(id); navigate('Objects'); }}
+          compare={(id) => { setSelected(scans[0].id); setIdentity(''); navigate('Compare', '', id); }} />}
+        {page === 'Compare' && <CompareScans key={scan.id} scans={scans} current={scan.id} base={scans.some((s) => s.id === base) ? base : ''} />}
         {page === 'Relationships' && <DomainRelationships scan={scan} />}
         {showAnalysis && <Result response={runs}>{({ items }) =>
-          <Analysis key={scan.id} runs={items} page={page} />}
+          <Analysis scan={scan} key={scan.id} runs={items} page={page} />}
         </Result>}
       </>}
     </main>
@@ -341,7 +508,7 @@ function Workspace({ collections }) {
 function App() {
   const collections = useQuery('collections');
   if (!session) return <main><h1>Cashewf</h1><p role="alert">Open the session URL printed by Cashewf.</p></main>;
-  return <Result response={collections}>{({ items }) => <Workspace collections={items} />}</Result>;
+  return <Result response={collections}>{({ items, failures }) => <Workspace collections={items} failures={failures} />}</Result>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

@@ -1,5 +1,7 @@
 """Offline application services shared by the CLI and Discovery Board."""
 from contextlib import closing
+import csv
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -75,13 +77,23 @@ def _permission_findings(
             "JOIN directory_revisions d ON d.id=e.dir_id WHERE e.dir_id=? "
             "AND json_type(e.excerpt, '$.permission')='text' ORDER BY e.id", (revision,)
         ).fetchall()
+        known = {row[0] for row in db.execute(
+            'SELECT object_id FROM ad_objects WHERE dir_id=?', (revision,))}
     subjects = {}
     for evidence_id, excerpt, domain in rows:
         record = json.loads(excerpt)
-        origin = str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['principal']))
+        # Unresolved trustee SIDs cannot be attributed to an assessed principal.
+        # They remain evidence, but they are not findings about a principal.
+        if set(record) != {'principal', 'target', 'permission', 'effect'}:
+            continue
+        # Live records already carry observed objectGUIDs. Synthetic fixtures
+        # use fixture-local labels and need the stable UUIDv5 projection.
+        origin = (record['principal'] if record['principal'] in known
+                  else str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['principal'])))
         if origin not in origins:
             continue
-        target = str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['target']))
+        target = (record['target'] if record['target'] in known
+                  else str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['target'])))
         subjects.setdefault((origin, target, record['permission']), []).append((record['effect'], evidence_id))
     findings = []
     for (origin, target, permission), records in sorted(subjects.items()):
@@ -106,7 +118,7 @@ def _permission_findings(
 def save_scan(path: PathLike, data: dict) -> str:
     """Publish an observation, its collecting identity and analysis together."""
     payload = validate_live(data)
-    if data['schema_version'] != 2:
+    if data['schema_version'] not in (2, 3):
         raise ValueError('scan requires domain and account GUIDs')
     if not Path(path).exists():
         init(path)
@@ -189,7 +201,8 @@ def inspect(path: PathLike, run_id: str, finding_id: str) -> dict:
                 records = [evidence(path, run['dir_id'], ref) for ref in finding['evidence_ids']]
             except ValueError:
                 raise RuntimeError('finding evidence unavailable') from None
-            return {'id': finding_id, 'run_id': run_id, **finding, 'evidence': records}
+            return {'id': finding_id, 'run_id': run_id, **finding, 'evidence': records,
+                    'details': _describe(finding, _objects(path, run['dir_id']))}
     raise ValueError('unknown finding')
 
 
@@ -203,15 +216,21 @@ def export_run(path: PathLike, run_id: str) -> dict:
     return {'id': run_id, **run, 'ruleset': _rule(path, run['ruleset_id']), 'evidence': records}
 
 
-def collections(path: PathLike) -> list[dict]:
+def collections(path: PathLike, revision: str | None = None) -> list[dict]:
     with closing(connect(path)) as db:
         rows = db.execute(
-            "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END "
+            "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END, "
+            "json_array_length(d.payload,'$.relationships'),json_array_length(d.payload,'$.permission_records'), "
+            "json_array_length(d.payload,'$.unresolved_memberships'),"
+            "json_array_length(d.payload,'$.unresolved_permissions'), "
+            "json_array_length(d.payload,'$.gpo_links'),json_array_length(d.payload,'$.gpos') "
             'FROM directory_revisions d '
-            'JOIN collection_context c ON d.id=c.dir_id ORDER BY d.rowid DESC'
+            'JOIN collection_context c ON d.id=c.dir_id WHERE (? IS NULL OR d.id=?) ORDER BY d.rowid DESC',
+            (revision, revision),
         ).fetchall()
     collections = []
-    for key, domain, source, coverage, payload in rows:
+    for (key, domain, source, coverage, payload, memberships, permissions,
+         unresolved_memberships, unresolved_permissions, gpo_links, gpos) in rows:
         metadata = json.loads(payload) if source == 'ldaps_base' else {}
         identity = metadata.get('identity_guid')
         domain_key = 'synthetic:' + domain if source == 'synthetic_fixture' else metadata.get(
@@ -219,33 +238,46 @@ def collections(path: PathLike) -> list[dict]:
         )
         name = next((obj['name'] for obj in metadata.get('objects', []) if obj['id'] == identity), None)
         collections.append(dict(
+            # An omitted input is unknown. Zero means an explicitly empty list.
+            membership_records=memberships, permission_records=permissions,
+            unresolved_memberships=unresolved_memberships,
+            unresolved_permissions=unresolved_permissions,
+            gpo_links=gpo_links, gpos=gpos,
+            status=('Imported' if not metadata else 'Partial' if metadata['not_observed'] else 'Completed within scope'),
             id=key, domain_id=metadata.get('domain', domain), domain_key=domain_key,
             identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
-            trusts=metadata.get('trusts', []), source=source, coverage=coverage, scope=metadata.get('scope'),
+            domain_sid=metadata.get('domain_sid'),
+            trusts=metadata.get('trusts') if 'trusts' in metadata else None,
+            source=source, coverage=coverage, scope=metadata.get('scope'),
             started_at=metadata.get('started_at'), ended_at=metadata.get('ended_at'),
             not_observed=metadata.get('not_observed'),
         ))
     return collections
 
 
-def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '') -> dict:
+def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '', kind: str = '') -> dict:
     """Search only the stored objects of one scan, before applying pagination."""
     if not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= LIMIT:
         raise ValueError('invalid page')
     if len(q) > 256 or '\x00' in q:
         raise ValueError('invalid search')
+    if kind not in ('', 'user', 'computer', 'group', 'ou', 'container', 'gpo'):
+        raise ValueError('invalid type')
     query = q.strip().casefold()
     with closing(connect(path)) as db:
         if not db.execute('SELECT 1 FROM directory_revisions WHERE id=?', (revision,)).fetchone():
             raise ValueError('unknown observation')
         where = ' FROM ad_objects WHERE dir_id=?'
         params = [revision]
+        if kind:
+            where += ' AND type=?'
+            params.append(kind)
         if query:
             # SQLite NOCASE is ASCII-only. instr treats % and _ as literal characters.
             db.create_function('casefold', 1, str.casefold, deterministic=True)
             where += (" AND (instr(casefold(name),?) OR instr(type,?) OR instr(object_id,?)"
-                      " OR instr(casefold(coalesce(dn,'')),?))")
-            params.extend([query] * 4)
+                      " OR instr(casefold(coalesce(dn,'')),?) OR instr(casefold(fixture_id),?))")
+            params.extend([query] * 5)
         total = db.execute('SELECT count(*)' + where, params).fetchone()[0]
         rows = db.execute(
             'SELECT object_id,name,type,dn' + where + ' ORDER BY name COLLATE NOCASE,object_id LIMIT ? OFFSET ?',
@@ -255,12 +287,52 @@ def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '')
     return dict(items=items, total=total, offset=offset, limit=limit)
 
 
-def observations(path: PathLike, before: str, after: str, offset: int, limit: int) -> dict:
+def observations(path: PathLike, before: str, after: str, offset: int, limit: int, kind='objects') -> dict:
     diff = compare_directory(path, before, after)
     if not diff['comparable'] and not diff['visibility_only']:
         raise ValueError('different or unverified domains')
-    page = _page(diff['objects'], offset, limit)
-    return {**page, 'visibility_only': diff['visibility_only']}
+    if kind == 'objects':
+        return {**_page(diff['objects'], offset, limit), 'visibility_only': diff['visibility_only']}
+    if kind not in ('memberships', 'findings'):
+        raise ValueError('unknown comparison')
+    scans = []
+    for revision in (before, after):
+        rows = collections(path, revision)
+        if not rows:
+            raise ValueError('unknown observation')
+        scans.append(rows[0])
+    required = {'memberships': 'membership_records'}
+    if kind == 'findings':
+        required['permissions'] = 'permission_records'
+    missing = [label for label, field in required.items() if any(s[field] is None for s in scans)]
+    context = {'visibility_only': diff['visibility_only'], 'missing_inputs': missing}
+    if len(missing) == len(required):
+        return {**_page([], offset, limit), **context, 'unavailable': True}
+    names = {side: {o['object_id']: o[side]['name'] for o in diff['objects'] if o[side]}
+             for side in ('before', 'after')}
+    rows = []
+    if kind == 'memberships':
+        for edge in diff['relationships']:
+            row = {'status': edge['status']}
+            for side in names:
+                row[side] = (f"{names[side][edge['source']]} → {names[side][edge['target']]}"
+                             if edge[side + '_evidence'] else None)
+            rows.append(row)
+    elif kind == 'findings':
+        a, b = (_scan_findings(path, revision) for revision in (before, after))
+        if a is None or b is None:
+            return {**_page([], offset, limit), **context, 'unavailable': True, 'missing_analysis': True}
+        if missing:
+            # Compare only evidence categories supplied on both sides.
+            allowed = RULE_ID if 'permissions' in missing else 'permission-evidence'
+            a, b = ([item for item in rows if item['rule_id'] == allowed] for rows in (a, b))
+        for change in _finding_changes(a, b, ['dir_id']):
+            row = {'status': change['status']}
+            for side in names:
+                item = change[side]
+                row[side] = _describe(item, names[side]) if item else None
+            rows.append(row)
+    return {**_page(rows, offset, limit), **context}
 
 
 def _objects(path: PathLike, revision: str) -> dict:
@@ -275,7 +347,7 @@ def identities(path: PathLike, run_id: str) -> list[dict]:
     return [{'id': result['identity'], 'name': names[result['identity']]} for result in source['results']]
 
 
-def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT) -> dict:
+def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permissions=False) -> dict:
     if not 1 <= limit <= LIMIT:
         raise ValueError('invalid graph limit')
     run = history.load_once(path, 'analysis', run_id)
@@ -283,15 +355,23 @@ def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT) -> dict:
     result = next((result for result in source['results'] if result['identity'] == origin), None)
     if result is None:
         raise ValueError('unknown assessed identity')
-    edges = result['observed_edges'][:limit]
+    edges = [{'kind': 'member_of', **edge} for edge in result['observed_edges']]
+    if permissions:
+        for finding in run['findings']:
+            if finding['rule_id'] == 'permission-evidence' and finding['origin_principal_id'] == origin:
+                edges.append(dict(kind='permission', source=origin, target=finding['target_object_id'],
+                                  evidence_id=finding['evidence_ids'][0], permission=finding['permission'],
+                                  evidence_ids=finding['evidence_ids'], status=finding['status'],
+                                  effects=finding['observed_effects']))
+    truncated = len(edges) > limit
+    edges = edges[:limit]
     node_ids = {origin}
     for edge in edges:
         node_ids.update((edge['source'], edge['target']))
     names = _objects(path, run['dir_id'])
     return {
         'nodes': [{'id': key, 'name': names[key]} for key in sorted(node_ids)],
-        'edges': [{'kind': 'member_of', **edge} for edge in edges],
-        'coverage': result['coverage'], 'truncated': len(result['observed_edges']) > limit,
+        'edges': edges, 'coverage': result['coverage'], 'truncated': truncated,
     }
 
 
@@ -322,7 +402,12 @@ def difference(path: PathLike, before: str, after: str) -> dict:
         if scopes[0] != scopes[1]:
             return {'status': 'not_comparable', 'changed_dimensions': changed,
                     'reason': 'Directory domain, observation source, or selected scope differs.', 'changes': []}
-    left, right = ({f['fingerprint']: f for f in item['findings']} for item in (a, b))
+    return {'status': 'comparable', 'changed_dimensions': changed,
+            'changes': _finding_changes(a['findings'], b['findings'], changed)}
+
+
+def _finding_changes(first, second, changed):
+    left, right = ({f['fingerprint']: f for f in rows} for rows in (first, second))
     changes = []
     for key in sorted(left.keys() | right.keys()):
         old, new = left.get(key), right.get(key)
@@ -341,7 +426,7 @@ def difference(path: PathLike, before: str, after: str) -> dict:
             status = 'newly_observed' if new else 'not_observed'
             reason = 'The observations do not establish a directory change.'
         changes.append({'fingerprint': key, 'status': status, 'reason': reason, 'before': old, 'after': new})
-    return {'status': 'comparable', 'changed_dimensions': changed, 'changes': changes}
+    return changes
 
 
 def compare_runs(path: PathLike, before: str, after: str) -> dict:
@@ -355,3 +440,127 @@ def compare_page(path: PathLike, before: str, after: str, offset: int, limit: in
     result = difference(path, before, after)
     page = _page(result['changes'], offset, limit)
     return {**result, 'changes': page['items'], 'total': page['total']}
+
+
+def _describe(row, names):
+    origin = row['origin_principal_id']
+    source = row.get('source_object_id', origin)
+    target = row['target_object_id']
+    return {
+        'source_id': source, 'principal_id': origin, 'target_id': target,
+        'effective_access': 'unknown',
+        'summary': row['summary'], 'status': row['status'], 'principal': names[origin],
+        'source': names[source], 'target': names[target], 'permission': row.get('permission'),
+        'effects': row.get('observed_effects', []), 'limitations': row['limitations'],
+        'interpretation': 'Nested membership inferred from observed edges' if source != origin
+                          else 'Conflicting records' if row['status'] == 'unknown' else 'Direct observation',
+    }
+
+
+def _scan_findings(path, revision):
+    """Prefer the saved automatic analysis. Avoid mixing manual ruleset revisions."""
+    runs = list_runs(path, revision)
+    default = [r for r in runs if r['ruleset_id'] == DEFAULT_RULESET]
+    if not default:
+        return None
+    selected = next((r for r in default if r['trigger'] == 'scan'), default[-1])
+    return history.load_once(path, 'analysis', selected['id'])['findings']
+
+
+def overview(path, revision):
+    scans = collections(path, revision)
+    if not scans:
+        raise ValueError('unknown observation')
+    rows = _scan_findings(path, revision)
+    scan = scans[0]
+    has_inputs = scan['membership_records'] is not None or scan['permission_records'] is not None
+    with connection(path) as db:
+        counts = dict(db.execute(
+            'SELECT type,count(*) FROM ad_objects WHERE dir_id=? GROUP BY type', (revision,)
+        ))
+    names = _objects(path, revision) if rows else {}
+    return {'counts': counts, 'finding_count': len(rows) if has_inputs and rows is not None else None,
+            'analysis_available': rows is not None, 'effective_access': 'unknown',
+            'findings': [_describe(row, names) for row in (rows or [])[:5]]}
+
+
+def object_detail(path, revision, key):
+    with connection(path) as db:
+        record = db.execute(
+            'SELECT o.name,o.type,o.dn,o.sid,e.observed_at FROM ad_objects o JOIN evidence_records e '
+            'ON o.dir_id=e.dir_id AND o.evidence_id=e.id WHERE o.dir_id=? AND o.object_id=?',
+            (revision, key),
+        ).fetchone()
+        if not record:
+            raise ValueError('unknown object')
+        edges = db.execute(
+            'SELECT source_id,target_id FROM relationships WHERE dir_id=? AND (source_id=? OR target_id=?) '
+            'ORDER BY source_id,target_id LIMIT ?', (revision, key, key, LIMIT + 1),
+        ).fetchall()
+    names = _objects(path, revision)
+    analysis = _scan_findings(path, revision)
+    findings = [row for row in analysis or []
+                if key in (row['origin_principal_id'], row['target_object_id'], row.get('source_object_id'))]
+    return {
+        'id': key, **dict(zip(('name', 'type', 'dn', 'sid', 'observed_at'), record)),
+        'memberships': [{'source': names[a], 'target': names[b], 'related': b if a == key else a}
+                        for a, b in edges[:LIMIT]],
+        'analysis_available': analysis is not None,
+        'findings': [_describe(row, names) for row in findings[:LIMIT]],
+        'truncated': len(edges) > LIMIT or len(findings) > LIMIT,
+    }
+
+
+def report(path, revision):
+    """Export only public observation fields, never authentication/session state."""
+    scans = collections(path, revision)
+    if not scans:
+        raise ValueError('unknown scan')
+    scan = scans[0]
+    context = {field: scan[field] for field in (
+        'domain_id', 'identity_name', 'identity_guid', 'started_at', 'ended_at', 'source', 'status', 'coverage',
+        'membership_records', 'permission_records',
+    )}
+    context['domain_guid'] = scan['domain_key'] if scan['identity_guid'] else None
+    with connection(path) as db:
+        records = db.execute(
+            'SELECT object_id,name,type,dn,sid FROM ad_objects WHERE dir_id=? ORDER BY object_id', (revision,)
+        )
+        items = [dict(zip(('id', 'name', 'type', 'dn', 'sid'), row)) for row in records]
+    names = {item['id']: item['name'] for item in items}
+    findings = _scan_findings(path, revision)
+    context['effective_access'] = 'unknown'
+    return {'context': context, 'objects': items, 'analysis_available': findings is not None,
+            'findings': [_describe(row, names) for row in findings or []]}
+
+
+def report_csv(data):
+    def safe(value):
+        if isinstance(value, list):
+            value = ' | '.join(value)
+        if isinstance(value, str) and (value.lstrip().startswith(('=', '+', '-', '@'))
+                                      or value.startswith(('\t', '\r', '\n'))):
+            return "'" + value
+        return value
+
+    output = io.StringIO(newline='')
+    fields = ['record', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
+              'principal_id', 'principal', 'source_id', 'source_object', 'target_id', 'target', 'permission', 'effects',
+              'interpretation', 'limitations']
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    context = dict(data['context'], analysis_available=data['analysis_available'])
+    for field in ('membership_records', 'permission_records'):
+        if context[field] is None:
+            context[field] = 'unavailable'
+    if not data['objects'] and not data['findings']:
+        writer.writerow({'record': 'context', **{key: safe(value) for key, value in context.items()}})
+    for kind in ('objects', 'findings'):
+        for item in data[kind]:
+            row = dict(item)
+            if kind == 'findings':
+                row['finding_status'] = row.pop('status')
+                row['source_object'] = row.pop('source')
+            row.update(context, record=kind[:-1])
+            writer.writerow({key: safe(value) for key, value in row.items()})
+    return output.getvalue()
