@@ -20,6 +20,8 @@ Cashewf (pronounced Kashif, Arabic: كاشف, discoverer) is a Linux-native, rea
 | `cashewf -d DOMAIN -u USER --all` | Read a paged inventory of the whole domain, including memberships and trusts. |
 | `cashewf -d DOMAIN -u USER --all --include-permissions` | Also read directory security descriptors as permission evidence. |
 
+See the [functional completeness matrix and TODO](TODO.md) and [contract review and benchmark](docs/functional-review.md) for the scope of verification.
+
 ## Install on Linux
 
 Use Python 3.12 or newer with SQLite, pip and venv support. The built wheel includes the browser application and its libraries. End users do not need Node.js, npm, an external server or a CDN. From the directory containing the wheel, run

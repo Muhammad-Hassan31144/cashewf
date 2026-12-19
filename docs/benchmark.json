@@ -1,0 +1,909 @@
+{
+  "platform": "Ubuntu 26.04.1 Linux x86_64, Intel Core Ultra 7 155H, Python 3.14.4, SQLite 3.46.1, Chrome 159.0.8154.58, Node 22.22.1",
+  "notes": "Each row has three independent worker samples and three Chrome pairs [open_ms, inspect_ms]. See functional-review.md for measurement boundaries.",
+  "series": [
+    {
+      "version": "83b4b7a",
+      "measurements": [
+        {
+          "median": {
+            "objects": 100,
+            "bytes": 10151,
+            "parse_ms": 0.43,
+            "quality_ms": 0.62,
+            "ingest_ms": 5.19,
+            "analysis_ms": 3.24,
+            "db_bytes": 389120,
+            "control_ms": 8.92,
+            "objects_http_ms": 2.41,
+            "assessments_http_ms": 14.55,
+            "graph_http_ms": 13.3,
+            "peak_kib": 32956
+          },
+          "samples": [
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.43,
+              "quality_ms": 0.62,
+              "ingest_ms": 5.16,
+              "analysis_ms": 3.24,
+              "db_bytes": 389120,
+              "control_ms": 8.92,
+              "objects_http_ms": 2.55,
+              "assessments_http_ms": 14.89,
+              "graph_http_ms": 13.3,
+              "peak_kib": 32956
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.53,
+              "quality_ms": 0.76,
+              "ingest_ms": 6.45,
+              "analysis_ms": 4.01,
+              "db_bytes": 389120,
+              "control_ms": 10.94,
+              "objects_http_ms": 2.25,
+              "assessments_http_ms": 14.53,
+              "graph_http_ms": 14.43,
+              "peak_kib": 32776
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.42,
+              "quality_ms": 0.6,
+              "ingest_ms": 5.19,
+              "analysis_ms": 3.13,
+              "db_bytes": 389120,
+              "control_ms": 8.58,
+              "objects_http_ms": 2.41,
+              "assessments_http_ms": 14.55,
+              "graph_http_ms": 11.91,
+              "peak_kib": 33060
+            }
+          ],
+          "chrome": [
+            [
+              398,
+              67
+            ],
+            [
+              382,
+              67
+            ],
+            [
+              377,
+              67
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 1000,
+            "bytes": 103121,
+            "parse_ms": 3.89,
+            "quality_ms": 4.2,
+            "ingest_ms": 50.47,
+            "analysis_ms": 21.14,
+            "db_bytes": 3067904,
+            "control_ms": 65.08,
+            "objects_http_ms": 3.21,
+            "assessments_http_ms": 75.9,
+            "graph_http_ms": 93.02,
+            "peak_kib": 46740
+          },
+          "samples": [
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.89,
+              "quality_ms": 4.2,
+              "ingest_ms": 50.47,
+              "analysis_ms": 20.3,
+              "db_bytes": 3067904,
+              "control_ms": 64.6,
+              "objects_http_ms": 3.21,
+              "assessments_http_ms": 77.77,
+              "graph_http_ms": 93.02,
+              "peak_kib": 46688
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.46,
+              "quality_ms": 3.68,
+              "ingest_ms": 47.36,
+              "analysis_ms": 21.14,
+              "db_bytes": 3067904,
+              "control_ms": 65.08,
+              "objects_http_ms": 3.37,
+              "assessments_http_ms": 75.9,
+              "graph_http_ms": 85.22,
+              "peak_kib": 46740
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.94,
+              "quality_ms": 4.23,
+              "ingest_ms": 56.28,
+              "analysis_ms": 25.16,
+              "db_bytes": 3067904,
+              "control_ms": 85.41,
+              "objects_http_ms": 2.49,
+              "assessments_http_ms": 70.21,
+              "graph_http_ms": 93.67,
+              "peak_kib": 46840
+            }
+          ],
+          "chrome": [
+            [
+              584,
+              133
+            ],
+            [
+              589,
+              150
+            ],
+            [
+              624,
+              150
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 5000,
+            "bytes": 528721,
+            "parse_ms": 23.03,
+            "quality_ms": 26.86,
+            "ingest_ms": 314.21,
+            "analysis_ms": 128.62,
+            "db_bytes": 15073280,
+            "control_ms": 399.45,
+            "objects_http_ms": 4.26,
+            "assessments_http_ms": 358.67,
+            "graph_http_ms": 446.4,
+            "peak_kib": 96248
+          },
+          "samples": [
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 22.83,
+              "quality_ms": 22.42,
+              "ingest_ms": 297.67,
+              "analysis_ms": 124.96,
+              "db_bytes": 15073280,
+              "control_ms": 399.45,
+              "objects_http_ms": 4.83,
+              "assessments_http_ms": 354.3,
+              "graph_http_ms": 508.37,
+              "peak_kib": 96248
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 28.28,
+              "quality_ms": 26.86,
+              "ingest_ms": 323.98,
+              "analysis_ms": 134.76,
+              "db_bytes": 15073280,
+              "control_ms": 402.54,
+              "objects_http_ms": 4.26,
+              "assessments_http_ms": 364.94,
+              "graph_http_ms": 446.4,
+              "peak_kib": 96388
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 23.03,
+              "quality_ms": 28.07,
+              "ingest_ms": 314.21,
+              "analysis_ms": 128.62,
+              "db_bytes": 15073280,
+              "control_ms": 399.14,
+              "objects_http_ms": 4.13,
+              "assessments_http_ms": 358.67,
+              "graph_http_ms": 444.13,
+              "peak_kib": 96068
+            }
+          ],
+          "chrome": [
+            [
+              1358,
+              717
+            ],
+            [
+              1530,
+              534
+            ],
+            [
+              1550,
+              650
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 10000,
+            "bytes": 1060721,
+            "parse_ms": 40.2,
+            "quality_ms": 39.01,
+            "ingest_ms": 595.27,
+            "analysis_ms": 245.28,
+            "db_bytes": 30089216,
+            "control_ms": 737.04,
+            "objects_http_ms": 6.76,
+            "assessments_http_ms": 889.59,
+            "graph_http_ms": 1081.33,
+            "peak_kib": 156788
+          },
+          "samples": [
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 40.2,
+              "quality_ms": 39.01,
+              "ingest_ms": 576.34,
+              "analysis_ms": 245.22,
+              "db_bytes": 30089216,
+              "control_ms": 728.97,
+              "objects_http_ms": 5.89,
+              "assessments_http_ms": 889.59,
+              "graph_http_ms": 1024.51,
+              "peak_kib": 156900
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 53.21,
+              "quality_ms": 50.52,
+              "ingest_ms": 718.06,
+              "analysis_ms": 323.83,
+              "db_bytes": 30089216,
+              "control_ms": 760.39,
+              "objects_http_ms": 7.43,
+              "assessments_http_ms": 892.65,
+              "graph_http_ms": 1081.33,
+              "peak_kib": 156788
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 39.49,
+              "quality_ms": 36.82,
+              "ingest_ms": 595.27,
+              "analysis_ms": 245.28,
+              "db_bytes": 30089216,
+              "control_ms": 737.04,
+              "objects_http_ms": 6.76,
+              "assessments_http_ms": 874.42,
+              "graph_http_ms": 1107.85,
+              "peak_kib": 156160
+            }
+          ],
+          "chrome": [
+            [
+              2491,
+              1383
+            ],
+            [
+              2932,
+              1083
+            ],
+            [
+              2631,
+              1133
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "version": "review wheel 26949b65ff56c605cb2b7728b44369729d678208d81d9857321d937c046f2f80",
+      "measurements": [
+        {
+          "median": {
+            "objects": 100,
+            "bytes": 10151,
+            "parse_ms": 0.4,
+            "quality_ms": 0.59,
+            "ingest_ms": 4.91,
+            "analysis_ms": 3.02,
+            "db_bytes": 389120,
+            "control_ms": 8.44,
+            "objects_http_ms": 1.64,
+            "assessments_http_ms": 13.96,
+            "graph_http_ms": 9.92,
+            "peak_kib": 33104
+          },
+          "samples": [
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.41,
+              "quality_ms": 0.59,
+              "ingest_ms": 4.81,
+              "analysis_ms": 3.07,
+              "db_bytes": 389120,
+              "control_ms": 8.44,
+              "objects_http_ms": 2.27,
+              "assessments_http_ms": 12.15,
+              "graph_http_ms": 9.83,
+              "peak_kib": 32856
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.4,
+              "quality_ms": 0.59,
+              "ingest_ms": 4.91,
+              "analysis_ms": 2.99,
+              "db_bytes": 389120,
+              "control_ms": 8.28,
+              "objects_http_ms": 1.64,
+              "assessments_http_ms": 15.92,
+              "graph_http_ms": 13.05,
+              "peak_kib": 33252
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.39,
+              "quality_ms": 0.58,
+              "ingest_ms": 4.94,
+              "analysis_ms": 3.02,
+              "db_bytes": 389120,
+              "control_ms": 8.44,
+              "objects_http_ms": 1.58,
+              "assessments_http_ms": 13.96,
+              "graph_http_ms": 9.92,
+              "peak_kib": 33104
+            }
+          ],
+          "chrome": [
+            [
+              397,
+              67
+            ],
+            [
+              381,
+              67
+            ],
+            [
+              381,
+              50
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 1000,
+            "bytes": 103121,
+            "parse_ms": 3.74,
+            "quality_ms": 4.13,
+            "ingest_ms": 52.36,
+            "analysis_ms": 24.84,
+            "db_bytes": 3067904,
+            "control_ms": 71.96,
+            "objects_http_ms": 3.31,
+            "assessments_http_ms": 74.07,
+            "graph_http_ms": 83.58,
+            "peak_kib": 46936
+          },
+          "samples": [
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.8,
+              "quality_ms": 4.23,
+              "ingest_ms": 53.59,
+              "analysis_ms": 24.84,
+              "db_bytes": 3067904,
+              "control_ms": 76.33,
+              "objects_http_ms": 2.38,
+              "assessments_http_ms": 68.83,
+              "graph_http_ms": 85.67,
+              "peak_kib": 46784
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.28,
+              "quality_ms": 3.42,
+              "ingest_ms": 45.33,
+              "analysis_ms": 22.18,
+              "db_bytes": 3067904,
+              "control_ms": 62.22,
+              "objects_http_ms": 3.57,
+              "assessments_http_ms": 74.07,
+              "graph_http_ms": 82.45,
+              "peak_kib": 46952
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.74,
+              "quality_ms": 4.13,
+              "ingest_ms": 52.36,
+              "analysis_ms": 25.42,
+              "db_bytes": 3067904,
+              "control_ms": 71.96,
+              "objects_http_ms": 3.31,
+              "assessments_http_ms": 80.8,
+              "graph_http_ms": 83.58,
+              "peak_kib": 46936
+            }
+          ],
+          "chrome": [
+            [
+              568,
+              133
+            ],
+            [
+              554,
+              150
+            ],
+            [
+              558,
+              183
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 5000,
+            "bytes": 528721,
+            "parse_ms": 22.5,
+            "quality_ms": 21.24,
+            "ingest_ms": 290.92,
+            "analysis_ms": 119.66,
+            "db_bytes": 15073280,
+            "control_ms": 389.09,
+            "objects_http_ms": 6.09,
+            "assessments_http_ms": 401.36,
+            "graph_http_ms": 485.01,
+            "peak_kib": 100164
+          },
+          "samples": [
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 22.56,
+              "quality_ms": 21.24,
+              "ingest_ms": 251.82,
+              "analysis_ms": 106.83,
+              "db_bytes": 15073280,
+              "control_ms": 337.3,
+              "objects_http_ms": 6.27,
+              "assessments_http_ms": 401.36,
+              "graph_http_ms": 485.01,
+              "peak_kib": 100164
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 22.32,
+              "quality_ms": 21.5,
+              "ingest_ms": 294.6,
+              "analysis_ms": 119.66,
+              "db_bytes": 15073280,
+              "control_ms": 389.09,
+              "objects_http_ms": 6.09,
+              "assessments_http_ms": 396.73,
+              "graph_http_ms": 418.27,
+              "peak_kib": 102164
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 22.5,
+              "quality_ms": 21.22,
+              "ingest_ms": 290.92,
+              "analysis_ms": 128.19,
+              "db_bytes": 15073280,
+              "control_ms": 443.84,
+              "objects_http_ms": 3.93,
+              "assessments_http_ms": 446.39,
+              "graph_http_ms": 492.34,
+              "peak_kib": 99620
+            }
+          ],
+          "chrome": [
+            [
+              1524,
+              633
+            ],
+            [
+              1401,
+              617
+            ],
+            [
+              1551,
+              583
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 10000,
+            "bytes": 1060721,
+            "parse_ms": 45.4,
+            "quality_ms": 42.79,
+            "ingest_ms": 605.55,
+            "analysis_ms": 261.77,
+            "db_bytes": 30089216,
+            "control_ms": 843.48,
+            "objects_http_ms": 7.39,
+            "assessments_http_ms": 877.76,
+            "graph_http_ms": 987.91,
+            "peak_kib": 152880
+          },
+          "samples": [
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 45.39,
+              "quality_ms": 41.83,
+              "ingest_ms": 605.55,
+              "analysis_ms": 258.99,
+              "db_bytes": 30089216,
+              "control_ms": 835.04,
+              "objects_http_ms": 8.46,
+              "assessments_http_ms": 903.01,
+              "graph_http_ms": 1049.27,
+              "peak_kib": 152880
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 45.92,
+              "quality_ms": 42.79,
+              "ingest_ms": 604.33,
+              "analysis_ms": 262.54,
+              "db_bytes": 30089216,
+              "control_ms": 843.48,
+              "objects_http_ms": 7.39,
+              "assessments_http_ms": 875.26,
+              "graph_http_ms": 987.91,
+              "peak_kib": 152668
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 45.4,
+              "quality_ms": 45.51,
+              "ingest_ms": 669.44,
+              "analysis_ms": 261.77,
+              "db_bytes": 30089216,
+              "control_ms": 855.2,
+              "objects_http_ms": 5.43,
+              "assessments_http_ms": 877.76,
+              "graph_http_ms": 917.85,
+              "peak_kib": 152968
+            }
+          ],
+          "chrome": [
+            [
+              2500,
+              1117
+            ],
+            [
+              2728,
+              1267
+            ],
+            [
+              3239,
+              1317
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "version": "final wheel 5dc57cea5c896c5de99d00da4ecf63fac82bc46f057cc37267df561bcb2901e0",
+      "measurements": [
+        {
+          "median": {
+            "objects": 100,
+            "bytes": 10151,
+            "parse_ms": 0.44,
+            "quality_ms": 0.65,
+            "ingest_ms": 5.41,
+            "analysis_ms": 3.33,
+            "db_bytes": 389120,
+            "control_ms": 9.21,
+            "objects_http_ms": 2.07,
+            "assessments_http_ms": 14.51,
+            "graph_http_ms": 12.49,
+            "peak_kib": 33308
+          },
+          "samples": [
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.46,
+              "quality_ms": 0.63,
+              "ingest_ms": 5.39,
+              "analysis_ms": 3.23,
+              "db_bytes": 389120,
+              "control_ms": 9.21,
+              "objects_http_ms": 1.49,
+              "assessments_http_ms": 15.75,
+              "graph_http_ms": 13.31,
+              "peak_kib": 33308
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.43,
+              "quality_ms": 0.65,
+              "ingest_ms": 5.41,
+              "analysis_ms": 3.33,
+              "db_bytes": 389120,
+              "control_ms": 9.2,
+              "objects_http_ms": 2.85,
+              "assessments_http_ms": 14.51,
+              "graph_http_ms": 12.49,
+              "peak_kib": 33372
+            },
+            {
+              "objects": 100,
+              "bytes": 10151,
+              "parse_ms": 0.44,
+              "quality_ms": 0.65,
+              "ingest_ms": 6.78,
+              "analysis_ms": 4.01,
+              "db_bytes": 389120,
+              "control_ms": 11.01,
+              "objects_http_ms": 2.07,
+              "assessments_http_ms": 12.33,
+              "graph_http_ms": 12.11,
+              "peak_kib": 32716
+            }
+          ],
+          "chrome": [
+            [
+              410,
+              67
+            ],
+            [
+              378,
+              66
+            ],
+            [
+              374,
+              66
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 1000,
+            "bytes": 103121,
+            "parse_ms": 4.03,
+            "quality_ms": 3.9,
+            "ingest_ms": 62.36,
+            "analysis_ms": 29.08,
+            "db_bytes": 3067904,
+            "control_ms": 86.92,
+            "objects_http_ms": 2.35,
+            "assessments_http_ms": 97.39,
+            "graph_http_ms": 115.3,
+            "peak_kib": 46812
+          },
+          "samples": [
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 4.29,
+              "quality_ms": 4.66,
+              "ingest_ms": 62.36,
+              "analysis_ms": 36.42,
+              "db_bytes": 3067904,
+              "control_ms": 86.92,
+              "objects_http_ms": 2.51,
+              "assessments_http_ms": 99.57,
+              "graph_http_ms": 143.63,
+              "peak_kib": 46812
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 3.71,
+              "quality_ms": 3.9,
+              "ingest_ms": 51.81,
+              "analysis_ms": 23.74,
+              "db_bytes": 3067904,
+              "control_ms": 70.65,
+              "objects_http_ms": 2.35,
+              "assessments_http_ms": 77.36,
+              "graph_http_ms": 93.46,
+              "peak_kib": 46344
+            },
+            {
+              "objects": 1000,
+              "bytes": 103121,
+              "parse_ms": 4.03,
+              "quality_ms": 3.17,
+              "ingest_ms": 64.94,
+              "analysis_ms": 29.08,
+              "db_bytes": 3067904,
+              "control_ms": 88.53,
+              "objects_http_ms": 2.3,
+              "assessments_http_ms": 97.39,
+              "graph_http_ms": 115.3,
+              "peak_kib": 46876
+            }
+          ],
+          "chrome": [
+            [
+              597,
+              133
+            ],
+            [
+              536,
+              150
+            ],
+            [
+              523,
+              133
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 5000,
+            "bytes": 528721,
+            "parse_ms": 29.57,
+            "quality_ms": 27.91,
+            "ingest_ms": 352.2,
+            "analysis_ms": 142.32,
+            "db_bytes": 15073280,
+            "control_ms": 450.65,
+            "objects_http_ms": 4.34,
+            "assessments_http_ms": 464.34,
+            "graph_http_ms": 544.53,
+            "peak_kib": 96284
+          },
+          "samples": [
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 29.57,
+              "quality_ms": 27.91,
+              "ingest_ms": 356.23,
+              "analysis_ms": 142.07,
+              "db_bytes": 15073280,
+              "control_ms": 443.25,
+              "objects_http_ms": 4.39,
+              "assessments_http_ms": 464.34,
+              "graph_http_ms": 544.53,
+              "peak_kib": 95660
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 30.68,
+              "quality_ms": 29.84,
+              "ingest_ms": 347.6,
+              "analysis_ms": 142.32,
+              "db_bytes": 15073280,
+              "control_ms": 454.56,
+              "objects_http_ms": 4.24,
+              "assessments_http_ms": 398.41,
+              "graph_http_ms": 557.14,
+              "peak_kib": 96284
+            },
+            {
+              "objects": 5000,
+              "bytes": 528721,
+              "parse_ms": 27.7,
+              "quality_ms": 27.55,
+              "ingest_ms": 352.2,
+              "analysis_ms": 144.84,
+              "db_bytes": 15073280,
+              "control_ms": 450.65,
+              "objects_http_ms": 4.34,
+              "assessments_http_ms": 470.31,
+              "graph_http_ms": 536.46,
+              "peak_kib": 96468
+            }
+          ],
+          "chrome": [
+            [
+              1256,
+              533
+            ],
+            [
+              1316,
+              600
+            ],
+            [
+              1367,
+              517
+            ]
+          ]
+        },
+        {
+          "median": {
+            "objects": 10000,
+            "bytes": 1060721,
+            "parse_ms": 53.77,
+            "quality_ms": 49.42,
+            "ingest_ms": 779.74,
+            "analysis_ms": 327.6,
+            "db_bytes": 30089216,
+            "control_ms": 1040.39,
+            "objects_http_ms": 7.2,
+            "assessments_http_ms": 838.11,
+            "graph_http_ms": 1140.01,
+            "peak_kib": 153284
+          },
+          "samples": [
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 57.05,
+              "quality_ms": 49.42,
+              "ingest_ms": 705.26,
+              "analysis_ms": 303.54,
+              "db_bytes": 30089216,
+              "control_ms": 1074.39,
+              "objects_http_ms": 7.59,
+              "assessments_http_ms": 807.41,
+              "graph_http_ms": 941.13,
+              "peak_kib": 153284
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 53.77,
+              "quality_ms": 51.26,
+              "ingest_ms": 779.74,
+              "analysis_ms": 327.6,
+              "db_bytes": 30089216,
+              "control_ms": 1040.39,
+              "objects_http_ms": 6.15,
+              "assessments_http_ms": 968.19,
+              "graph_http_ms": 1140.27,
+              "peak_kib": 153428
+            },
+            {
+              "objects": 10000,
+              "bytes": 1060721,
+              "parse_ms": 52.14,
+              "quality_ms": 48.88,
+              "ingest_ms": 799.68,
+              "analysis_ms": 334.69,
+              "db_bytes": 30089216,
+              "control_ms": 935.18,
+              "objects_http_ms": 7.2,
+              "assessments_http_ms": 838.11,
+              "graph_http_ms": 1140.01,
+              "peak_kib": 152908
+            }
+          ],
+          "chrome": [
+            [
+              2533,
+              1100
+            ],
+            [
+              2933,
+              1033
+            ],
+            [
+              2574,
+              1267
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

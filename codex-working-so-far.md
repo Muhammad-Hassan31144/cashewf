@@ -2,7 +2,34 @@
 
 [Product, diagrams, contracts and test gates](docs/product.md) govern the work. Baseline f86f6e1 on release/hardening. The maintainer superseded historical sequencing with Input → Processing → Output. Approved the permission evidence consistency review only, no migration. Approved only tailwindcss and @tailwindcss/vite 4.1.18 as direct build dependencies. Keep the native reader and scope unchanged. No deployment, publishing or client data.
 
-## Repository reconciliation at baseline
+## Functional verification at 83b4b7a and review corrections
+
+[TODO.md](TODO.md) is the authoritative requirement and functional completeness matrix, including priorities, current limitations, blocked checks and approval gates. [Functional review](docs/functional-review.md) records the field-level v3/v4 comparison, actual catalogue enforcement, quality matrix, assessment semantics, proposed controls, workflow inspection and performance. [Raw measurements](docs/benchmark.json) are synthetic. The first implementation milestones below are historical. No phase has product-wide acceptance.
+
+### Updated repository reconciliation
+
+|Suitability|Components and evidence|Disposition|
+|---|---|---|
+|Fully suitable within tested scope|SQLite history, seals and populated migrations in storage, identity history, cycle-safe traversal, offline workspace startup, synthetic demo, verified TLS rejection, scoped evidence retrieval, local build and packaged assets|Retain. Synthetic tests, loopback, installed wheel and mixed-version audit passed. Live compatibility is a separate gate|
+|Partially suitable|collection/ldap.py and application/catalogue.py use closed response validation with Python-owned request selection. quality.py derives decisions. Known descriptor gaps preserve browsing. Some optional decode and paging losses are unclassified|Extend diagnostics without expanding authorization. See I.2b–I.5b|
+|Partially suitable|application/assessment.py has reusable grouping and dispatch, one approved binding and a permission-specific adapter. discovery.py and diff retain the separate legacy selection and finding model|Keep both histories distinguishable. Recheck projection replay cost and selection semantics. See II.1b–II.6|
+|Partially suitable|api/server.py, React Workspace, WorkspaceUI, GraphCanvas, CSS, CLI, reports, browser checks and CI|Local evidence and navigation work. Unpaged summaries, graph limits, accessibility, error translation and platform coverage remain open. See III.1–III.6|
+|Redundant definitions|Duplicate controller/domain validation and document duplicate-key checks have been consolidated. JSON bindings and Python record validators still repeat shape and ceiling declarations|Keep intentional security and version checks. Verify parity before removing duplicated constants. No module is demonstrably disposable|
+|Incompatible behavior at baseline|Weak recorded identity checks, count-only adapter validation, omitted-input run comparisons, ambiguous visibility labels, duplicate operator JSON keys, inaccurate limit history, unavailable counts presented as zero and fragmented mobile labels|Corrected locally with regression coverage. Continue treating opposing effects as review-only|
+|Missing|Verified linked-domain endpoint resolution, item-level review of unresolved records, comparison of catalogue results, aggregate resource budgets and full historical policy replay|Prioritize the cited TODO rows. No speculative DDL, query expansion or additional rule semantics|
+
+### Review execution and verification
+
+- **Input.** Shared existing domain and controller validation through context.py. Rejected scope conflicts, blank metadata and legacy zero GUIDs. Shared duplicate-key rejection for operator trust input and fixtures. Generalized erroneous permission-specific history for evidence limits. No new native requests, credentials, payload version, schema or dependencies.
+- **Processing.** Bound adapter rows to verified evidence and both endpoints before grouping. Tests inject bad references, targets and effects, and a failed first instance of the same predicate. Corrected both run and legacy membership comparisons for absent inputs. Observation finding comparisons identify assessment selection changes and visibility-only labels. Historical hashes stay intact.
+- **Output.** Fixed narrow history and object tables, explicit validation rejection, unresolved missing counts, trust state labels, compare scope explanation and oversize export feedback. Added installed synthetic history fixtures, browser download and expansion checks and a reproducible performance runner. Screenshots are local.
+- **Tests.** The 117 baseline unit tests passed. New cases reproduced validation, attribution and comparison failures before the fixes. Three additional regressions reproduced duplicate JSON acceptance, a mislabeled evidence limit and an omitted membership list treated as comparable. All 131 unit tests passed on source and on the final installed wheel. All 8 integration tests passed with local sockets and the optional provider. Two upstream pyasn1 deprecation warnings remain. Initial socket restrictions required local loopback permission.
+- **Installed check.** Vite build passed. Built the sdist from a clean tracked-source copy with bundled assets, built the wheel from that archive and installed without a package index or dependencies. Linux x86_64, Python 3.14.4. Doctor, demo and audit passed with PATH restricted to the virtual environment. Chrome passed both widths, both themes, reduced motion, all views, two same-name domains, different collectors, empty and unavailable states, rejected attempts, real JSON and CSV downloads, graph display limit and expansion/collapse. No page requests outside loopback observed. Node drove the tests externally.
+- **Artifacts.** Local dist/functional-review/ contains 16 PNGs under screenshots/ and the tested 301843-byte wheel with SHA-256 `5dc57cea5c896c5de99d00da4ecf63fac82bc46f057cc37267df561bcb2901e0`. No push, release, merge or tag. The tracked drivers regenerate the measurements and screenshots. The ignored dev/MEMORY.md records local milestones.
+- **Scale.** Final installed 10,000-object medians were 49.42 ms quality, 779.74 ms ingestion, 327.60 ms saved analysis, 1,040.39 ms control service, 1,140.01 ms graph HTTP and 2,574 ms graph opening. Worker peak RSS was 153,284 KiB and SQLite size 30,089,216 bytes. Three trials at each of four sizes. Full methodology and baseline comparison in the review.
+- **Remaining verification.** The measured graph cost is dominated by full projection checks. Live AD and hosted or alternate platform results remain UNTESTED. Proposed controls D1–D5 are documentation only. The prioritized work and decisions are in TODO.md and the review. No approval needed for further routine checks.
+
+## Repository reconciliation at original baseline
 
 Paths under src/cashewf unless qualified. Grouped files share the cited behavior. Classifications describe the baseline, independent of subsequent changes.
 
@@ -30,12 +57,7 @@ Paths under src/cashewf unless qualified. Grouped files share the cited behavior
 |README.md, AGENTS.md, local dev/ notes|EXTEND|Link authoritative structure, preserve attribution and private historical decisions|
 |New schema, additional rule semantics and service dependencies|DEFER|Derived views meet the first control. No evidence justifies replacement or removal of existing modules|
 
-## Dependency-ordered TODO and evidence
-
-- [x] Define architecture, ERD, workflow, contracts and matrix. Baseline unit suite passed 103 tests.
-- [x] I. Catalogue preflight, category validation, atomic publication and reproducible decisions.
-- [x] II. Identity conflicts, validated evidence, versioned defensive rule and deterministic module outcomes.
-- [x] III. Shared CLI/API, React views, themes, graph, reports and installed verification.
+## Historical implementation evidence through 83b4b7a
 
 ### Input milestone
 
@@ -65,24 +87,9 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/unit -q passed 115
 - Opened a synthetic database created by the previous local wheel. Audit passed and both the exported legacy analysis JSON and the database remained byte-identical. No SQLite migration added. Populated migration and injected rollback tests remain in the suite.
 - Local untracked deliverables under `dist/reconciliation/` include 16 screenshots and `cashewf-0.1.0.dev0-py3-none-any.whl` (300143 bytes, SHA-256 `13f5dfdfa6ba3f6414895d08d48e453c0e50afbb6bf7d2672facb7529ccf8dae`). The older wheel in dist/ is unchanged. The version remains a development preview. No push, release, merge or tag.
 
-## What remains
-
-Checked items above refer to the first approved implementation. Full product acceptance remains open.
-
-|Phase|Outstanding requirement or limitation|Verification or decision|
-|---|---|---|
-|I|The catalogue describes the existing typed response contracts. Transport-specific fields and queries stay in the adapter. Diagnostics count detectable descriptor failures. Older payloads cannot reconstruct per-field availability, provenance or skipped records. Invalid canonical lists fail closed. No arbitrary malformed record salvage.|Review any further payload extension for historical compatibility. No new database tables.|
-|I|The catalogue caps an object list at 10,000. Large live inventories, operation-wide memory and wall-clock limits have no load certification. Per-operation timeouts do not guarantee a total deadline.|Benchmark representative synthetic workspaces before changing bounds. Test existing CLI and API limits with the unit and integration suites.|
-|I / II|No live AD, production credential or client data used. Secure session success, real-world paging, permissions, trusts and policy metadata remain UNTESTED.|Existing authorized lab checklist in README and opt-in tests/live/check_ad.py. Synthetic success cannot certify an enterprise environment.|
-|II|Only one defensive consistency predicate is approved. Legacy membership and permission observations retain their own engine. No broad policy compliance, inferred effective access, new domain trust inference or automatic conflict resolution.|Additional controls require a reviewed evidence contract, expected state, applicability and fixtures. Continue to isolate contradictory identities.|
-|II|Quality and controls are derived with the current policy. They are not historical copies of prior catalogue results. Legacy automatic analysis remains atomic with a scan. Derived controls execute after publication or on read.|Persisting versioned results would require separate DDL review and compatibility tests. Retain derived views unless historical policy replay is needed.|
-|III|Domain exploration uses the domain selector and relationship panel. Graph search is bounded to loaded edges. No arbitrary neighborhood queries or comparison of historical control versions. Legacy CLI errors have fixed codes but lack the complete API error envelope.|Keep display limits distinct from source coverage. Check all comparisons for data visibility differences.|
-|III|The 32 MiB cap applies after serialization. Large exports and reconstruction are memory-bound. No streaming export or full assistive-technology audit.|Measure peak memory and render latency before claiming scale. Browser checks use synthetic examples.|
-|III|Hosted CI, Python 3.12/3.13, other Linux distributions and arm64 remain UNTESTED.|Run the unit and loopback suites and installed smoke job in .github/workflows/ci.yml on each target. No compatibility claim beyond this machine.|
-
 ## Changed files and local checks
 
-Use `git diff --name-status f86f6e1 HEAD` for the exact tracked paths. Changes span product docs, entry-point guidance, README, NOTICE, packaging/CI, catalogue and application modules, existing native diagnostics, workspace and audit, diffs, CLI/API, React components, CSS, Vite, npm manifests, unit tests, HTTP integration tests and tests/browser/offline.mjs. The ignored dev/MEMORY.md was updated locally. Unrelated private files remain untouched.
+Use `git diff --name-status 83b4b7a HEAD` for this review and `git diff --name-status f86f6e1 HEAD` for the exact tracked paths. Changes span product docs, entry-point guidance, README, NOTICE, packaging/CI, catalogue and application modules, existing native diagnostics, workspace and audit, diffs, CLI/API, React components, CSS, Vite, npm manifests, unit tests, HTTP integration tests and tests/browser/offline.mjs. The ignored dev/MEMORY.md was updated locally. Unrelated private files remain untouched.
 
 - `PYTHONPATH=src python3 -m unittest discover -s tests/unit -q`
 - `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/unit -q`
