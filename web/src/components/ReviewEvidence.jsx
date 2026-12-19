@@ -49,6 +49,7 @@ export function Uncertainties({ scan, Detail }) {
 export function AssessmentDelta({ data, offset, setOffset }) {
   return <>
     <p>Both observations use the installed catalogue. An absent review flag does not prove remediation.</p>
+    {data.recorded_catalogues?.includes(null) && <p className="warning">Publication catalogue unknown for at least one scan. Showing current evaluations only.</p>}
     <p role="status">Coverage · {data.coverage.join(' → ')}</p>
     {data.status !== 'comparable' ? <p className="warning">{human(data.status)} · {data.reason}</p> : <>
       {data.unevaluable_rules.length > 0 && <p className="warning">Unavailable for comparison · {data.unevaluable_rules.join(', ')}</p>}

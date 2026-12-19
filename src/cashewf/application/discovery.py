@@ -110,7 +110,10 @@ def save_scan(path: PathLike, data: dict) -> str:
         init(path)
     with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
+        previous_changes = db.total_changes
         revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base')
+        if db.total_changes != previous_changes:
+            assessment.record_catalogue(db, revision)
         selection = history.register(db, revision, [data['identity_guid']])
         run = analyze(db, selection, trigger='scan')
         limits.check()
@@ -602,6 +605,7 @@ def report(path, revision):
     result = assessment.evaluate(path, revision)
     context.update(ingestion=result['decision'], quality_limits=result['limitations'],
                    completeness=result['completeness'], catalogue_id=result['catalogue_id'],
+                   recorded_catalogue_id=result['recorded_catalogue_id'],
                    control_status=[m['rule']['id'] + ' ' + m['verdict'] for m in result['modules']])
     with connection(path) as db:
         records = db.execute(

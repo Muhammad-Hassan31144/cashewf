@@ -111,6 +111,27 @@ class PolicyReview(unittest.TestCase):
         with self.assertRaises(ValueError):
             discovery.uncertainties(self.path, revision, 0, 101)
 
+    def test_publication_catalogue_is_immutable_and_version_difference_visible(self):
+        first = self.save(self.data)
+        rules = catalogue.controls()
+        rules[1]['title'] += ' (updated wording)'
+        with patch.object(catalogue, 'controls', return_value=rules):
+            second = self.save(self.data | dict(ended_at='2024-01-01T00:00:01+00:00'))
+            self.assertEqual(first, self.save(self.data))
+        comparison = assessment.compare(self.path, first, second)
+        self.assertEqual(comparison['status'], 'different_catalogue_versions')
+        self.assertNotEqual(*comparison['recorded_catalogues'])
+        self.assertEqual(comparison['items'], [])
+        self.assertTrue(audit(self.path)['ok'])
+
+    def test_self_reference_and_unstructured_metadata_do_not_break_module(self):
+        owner = next(o['dn'] for o in self.data['objects'] if o['id'] == OU_GUID)
+        self.data['gpo_links'].append(dict(ou_id=OU_GUID, gpo_dn=owner))
+        self.data['gpos'][0]['policy_guid'] = 'unstructured name'
+        result = assessment.evaluate(self.path, self.save(self.data))
+        self.assertEqual(result['modules'][1]['status'], 'succeeded')
+        self.assertEqual([item['verdict'] for item in result['items']], ['unsatisfied', 'unknown'])
+
     def test_comparison_uses_facts_and_coverage(self):
         valid = self.save(self.data)
         self.data['gpos'][0]['policy_guid'] = '{BBBB}'

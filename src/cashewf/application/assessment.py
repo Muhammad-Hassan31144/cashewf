@@ -4,10 +4,12 @@ from collections.abc import Callable
 import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 from cashewf import limits
 from cashewf.application import catalogue, quality
+from cashewf.identities import history
 from cashewf.identities.history import encode
 from cashewf.storage import workspace
 from cashewf.storage.audit import verify_projection
@@ -59,7 +61,8 @@ def _check_permission_rows(db: sqlite3.Connection, revision: str, rows: list[dic
 
 def _reference_state(dn, target, metadata, requested):
     # Avoid pretending to be a DN parser. Unfamiliar syntax stays unresolved.
-    if not dn.strip() or '=' not in dn or '\x00' in dn:
+    attribute, separator, value = dn.partition('=')
+    if not attribute.strip() or not separator or not value.partition(',')[0].strip() or '\x00' in dn:
         return 'invalid_reference'
     if target is None:
         return 'unresolved_reference'
@@ -69,9 +72,13 @@ def _reference_state(dn, target, metadata, requested):
         return 'metadata_missing' if requested else 'metadata_unavailable'
     rdn = dn.partition(',')[0]
     policy_id = metadata['policy_guid'].casefold()
-    if not rdn.startswith('cn={') or not rdn.endswith('}') or not policy_id.strip('{}'):
+    # Opaque braced policy names are supported. An unstructured fallback
+    # display name cannot establish contradictory identifiers.
+    if not re.fullmatch(r'cn=\{[^{}]+\}', rdn):
         return 'identifier_unknown'
-    if rdn[3:].strip('{}') != policy_id.strip('{}'):
+    if not re.fullmatch(r'\{[^{}]+\}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', policy_id):
+        return 'identifier_unknown'
+    if rdn[4:-1] != policy_id.strip('{}'):
         return 'identifier_conflict'
     return 'consistent'
 
@@ -100,7 +107,7 @@ def policy_rows(db, revision):
         state = _reference_state(dn, target, meta, supplied == 'array')
         rows.append(dict(ou_id=owner['id'], category=owner['type'], gpo_dn=dn,
                          reference_state=state, labels={'ou_id': owner['name']}, evidence_id=ref,
-                         supporting=[key for key in (owner_ref, target_ref, meta_ref) if key],
+                         supporting=sorted({key for key in (owner_ref, target_ref, meta_ref) if key}),
                          related=target['id'] if target else None))
     return rows
 
@@ -190,6 +197,37 @@ def _execute(rule: dict, revision: str, rows: list[dict]) -> list[dict]:
     return items
 
 
+def _catalogue_id(rules):
+    return hashlib.sha256(encode(rules).encode()).hexdigest()
+
+
+def record_catalogue(db, revision):
+    # Bind provenance only at first publication. Do not backfill older revisions.
+    try:
+        digest = _catalogue_id(catalogue.controls())
+    except catalogue.CatalogueError:
+        # A broken assessment catalogue must not imply successful processing.
+        digest = None
+    history.save(db, 'review_catalogue', dict(revision=revision, catalogue_id=digest))
+
+
+def _recorded_catalogue(db, revision):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='identity_history'").fetchone():
+        return None
+    keys = db.execute(
+        "SELECT id FROM identity_history WHERE kind='review_catalogue' "
+        "AND json_extract(payload,'$.revision')=? LIMIT 2", (revision,)).fetchall()
+    if not keys:
+        return None
+    if len(keys) != 1:
+        raise EvaluationError('ambiguous catalogue provenance')
+    record = history.load(db, 'review_catalogue', keys[0][0])
+    digest = record.get('catalogue_id')
+    if digest is not None and (type(digest) is not str or not re.fullmatch('[a-f0-9]{64}', digest)):
+        raise EvaluationError('invalid catalogue provenance')
+    return digest
+
+
 @limits.bounded
 def evaluate(path: str | Path, revision: str) -> dict:
     """Evaluate independently of legacy runs and never modify the workspace."""
@@ -199,6 +237,7 @@ def evaluate(path: str | Path, revision: str) -> dict:
         if not db.in_transaction:
             db.execute('BEGIN')
         decision = quality.read(db, revision)
+        recorded = _recorded_catalogue(db, revision)
         verify_projection(db, revision)
         for rule in rules:
             limits.check()
@@ -237,7 +276,8 @@ def evaluate(path: str | Path, revision: str) -> dict:
             items.extend(results)
     items.sort(key=lambda item: (not item['review_only'], item['id']))
     limits.check()
-    return dict(revision=revision, catalogue_version=1, catalogue_id=hashlib.sha256(encode(rules).encode()).hexdigest(),
+    return dict(revision=revision, catalogue_version=1, catalogue_id=_catalogue_id(rules),
+                recorded_catalogue_id=recorded,
                 completeness=decision['completeness'], decision=decision['decision'],
                 limitations=decision['reasons'], modules=summaries, items=items)
 
@@ -271,9 +311,12 @@ def compare(path, before, after):
         first, second = (evaluate(db, key) for key in (before, after))
         context['catalogues'] = [dict(version=r['catalogue_version'], id=r['catalogue_id'])
                                  for r in (first, second)]
-        if context['catalogues'][0] != context['catalogues'][1]:
+        recorded = [r['recorded_catalogue_id'] for r in (first, second)]
+        context['recorded_catalogues'] = recorded
+        if (context['catalogues'][0] != context['catalogues'][1]
+                or all(recorded) and recorded[0] != recorded[1]):
             return dict(context, status='different_catalogue_versions',
-                        reason='The evaluation definitions differ.')
+                        reason='Different catalogue versions were recorded. Historical review flags cannot be compared.')
         left, right = ({(item['rule_id'], encode(item['group'])): item for item in r['items']}
                        for r in (first, second))
         old_evidence, new_evidence = (_evidence_signatures(db, r) for r in (first, second))
