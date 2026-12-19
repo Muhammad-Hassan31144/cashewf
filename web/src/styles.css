@@ -150,3 +150,16 @@ pre { padding: 12px; background: var(--background); border-radius: var(--radius-
   .overview-layout .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quality-layout .badge { padding: 2px 4px; font-size: .8rem; }
 }
+
+th { overflow-wrap: normal; }
+.mobile-label { display: none; }
+.object-table td:nth-child(2) { white-space: nowrap; }
+@media (max-width: 600px) {
+  .object-table { font-size: .875rem; }
+  .object-table th, .object-table td { padding-inline: 4px; }
+  .history-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .history-table tbody, .history-table tr, .history-table td { display: block; }
+  .history-table tr { padding-block: 8px; border-top: 1px solid var(--border); }
+  .history-table td { padding: 4px 0; border: 0; }
+  .history-table .mobile-label { display: block; font-weight: 600; }
+}

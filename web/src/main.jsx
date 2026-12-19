@@ -31,6 +31,10 @@ function Downloads({ scan }) {
     try {
       const params = new URLSearchParams({ revision: scan.id, format });
       const reply = await fetch('/api/export?' + params, { headers: { Authorization: 'Bearer ' + session } });
+      if (reply.status === 413) {
+        setMessage('Export exceeds the 32 MiB download limit.');
+        return;
+      }
       if (!reply.ok) throw new Error();
       const link = document.createElement('a');
       link.href = URL.createObjectURL(await reply.blob());
@@ -213,12 +217,14 @@ function Failures({ items }) {
   if (!items.length) return null;
   return <section className="panel">
     <h2>Unsuccessful attempts · {items.length}</h2>
-    <p>These are unverified requests across this workspace. No directory observations were published.</p>
+    <p>These requests across the workspace published no observation or assessment results. Check the reported outcome before retrying in the terminal.</p>
     <table>
       <thead><tr><th>Time</th><th>Requested domain</th><th>Requested account</th><th>Outcome</th></tr></thead>
       <tbody>{items.map((item, i) => <tr key={i}>
         <td>{new Date(item.started_at).toLocaleString()}</td><td>{item.requested_domain}</td>
-        <td>{item.requested_account}</td><td>{item.status}</td>
+        <td>{item.requested_account}</td><td>
+          {item.status === 'Observation validation failed' && <strong>Rejected · </strong>}{item.status}
+        </td>
       </tr>)}</tbody>
     </table>
   </section>;
@@ -378,7 +384,7 @@ function Objects({ scan, initialType }) {
     </div>
     <Result response={response}>{({ items, total }) => <>
       <h2 aria-live="polite">Directory objects · {total}</h2>
-      {items.length ? <table>
+      {items.length ? <table className="object-table">
         <thead><tr><th>Name</th><th>Type</th><th>Distinguished name</th></tr></thead>
         <tbody>{items.map((item) => <tr key={item.id}>
           <td><button className="link" aria-pressed={selected === item.id}
@@ -409,6 +415,7 @@ function DomainRelationships({ scan }) {
       {' · '}GPO metadata records: <strong>{scan.gpos ?? 'Not collected'}</strong>
     </p>}
     <p>Parent-child domain relationships are not inferred.</p>
+    {scan.trust_source === 'operator' && !trusts.length && <p>The operator supplied an empty trust list.</p>}
     {trusts.length ? <>
       <h3>{observed ? 'Observed trust evidence' : scan.trust_source === 'operator' ? 'Operator-supplied trust evidence' : 'Trust evidence · source unverified'}</h3>
       <ul className="relationships">{trusts.map((trust, i) => <li key={i}>
@@ -419,7 +426,7 @@ function DomainRelationships({ scan }) {
       {observed && <p>Trust direction and type are read from directory trust objects. Effective access across trusts is not evaluated.</p>}
     </> : <p>{observed
       ? 'No trust records were observed for this domain.'
-      : 'Directory trust coverage is unavailable.'}</p>}
+      : scan.trust_source === 'not_requested' ? 'Trust records were not requested.' : 'Directory trust coverage is unavailable.'}</p>}
     {scan.supplied_trusts?.length > 0 && <><h3>Operator-supplied trust evidence</h3>
       {scan.supplied_trusts.map((item, i) => <p key={i}>{item.target} · {item.direction}</p>)}</>}
     {scan.source === 'ldaps_base' && <p>Group Policy links and metadata do not establish policy contents, security filtering or effective enforcement.</p>}
@@ -429,16 +436,16 @@ function DomainRelationships({ scan }) {
 function ScanHistory({ scans, select, compare }) {
   return <section className="panel">
     <h2>Scan history · {scans.length}</h2>
-    <table>
+    <table className="history-table">
       <thead><tr><th>Open scan</th><th>Domain</th><th>Scope</th><th>Outcome</th><th>Compare</th></tr></thead>
       <tbody>{scans.map((scan) => <tr key={scan.id}>
         <td><button className="link" onClick={() => select(scan.id)}>{scan.name}</button></td>
-        <td>{scan.domain_id}</td>
-        <td>{scan.scope ? <details>
+        <td><small className="mobile-label" aria-hidden="true">Domain</small>{scan.domain_id}</td>
+        <td><small className="mobile-label" aria-hidden="true">Scope</small>{scan.scope ? <details>
           <summary>{scan.scope.length} selected · {scan.not_observed?.length ?? 0} not observed</summary>
           <ul>{scan.scope.map((dn) => <li key={dn}>{dn}</li>)}</ul>
         </details> : 'Unavailable'}</td>
-        <td>{scan.status}<small>{scan.coverage} coverage</small></td>
+        <td><small className="mobile-label" aria-hidden="true">Outcome</small>{scan.status}<small>{scan.coverage} coverage</small></td>
         <td><button onClick={() => compare(scan.id)}>Compare</button></td>
       </tr>)}</tbody>
     </table>
@@ -464,10 +471,11 @@ function CompareScans({ scans, current, base }) {
       <div className="actions">{['objects', 'memberships', 'findings'].map((tab) =>
         <button key={tab} aria-pressed={kind === tab} onClick={() => { setKind(tab); setOffset(0); }}>
           {tab[0].toUpperCase() + tab.slice(1)}</button>)}</div>
+      <p>Both selectors include all collecting identities for this domain. Findings compare saved observations only. Configuration reviews are separate.</p>
       <p>Absence cannot establish deletion or revocation. Time, access and coverage can differ.</p>
       {before === after ? <p>Choose two different scans.</p> :
         <Result response={response}>{({ items, total, visibility_only, missing_inputs = [], missing_analysis }) => <>
-          {visibility_only && <p className="warning">Visibility comparison only. The collecting identity or scope differs.</p>}
+          {visibility_only && <p className="warning">Visibility comparison only. The collecting identity, scope or assessed selection differs.</p>}
           {missing_inputs.length > 0 && <p className="warning">
             Cannot compare {missing_inputs.join(' or ')}. One or both scans lack this evidence.
           </p>}
@@ -584,7 +592,7 @@ function Workspace({ collections, failures }) {
                 ? ' · Object metadata only. Membership and effective permissions remain unknown.'
                 : ` · Membership records: ${scan.membership_records ?? 'unavailable'} · Permission records: ${scan.permission_records ?? 'unavailable'}. Effective access remains unknown.`)}</p>
           {scan.source === 'ldaps_base' && (scan.unresolved_memberships || scan.unresolved_permissions) ? <p>
-            Unresolved records · {scan.unresolved_memberships ?? 0} external memberships · {scan.unresolved_permissions ?? 0} permission trustees.
+            Unresolved records · {scan.unresolved_memberships ?? 'Unavailable'} external memberships · {scan.unresolved_permissions ?? 'Unavailable'} permission trustees.
             These records were observed but cannot be attributed to an inventoried object.
           </p> : null}
           {scan.permission_gaps && <p className="warning">Some permission descriptors were unavailable or malformed. Review Data quality for counts.</p>}

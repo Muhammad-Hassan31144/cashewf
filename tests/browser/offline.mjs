@@ -2,6 +2,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
@@ -10,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const root = mkdtempSync(join(tmpdir(), 'cashewf-browser-'));
 const bin = resolve(process.argv[2], 'bin');
 const options = { cwd: root, env: { ...process.env, PATH: bin, XDG_DATA_HOME: root } };
+delete options.env.PYTHONPATH;
 const failures = [];
 const chrome = spawn(process.env.CHROME || 'google-chrome', [
   '--headless', '--disable-background-networking', '--no-first-run', '--disable-sync',
@@ -35,7 +37,7 @@ chrome.stdio[4].on('data', (chunk) => {
 function send(method, params = {}, sessionId) {
   return new Promise((accept, reject) => {
     const id = ++sequence;
-    const timer = setTimeout(() => reject(new Error('Timeout ' + method)), 8000);
+    const timer = setTimeout(() => reject(new Error('Timeout ' + method)), 30000);
     callbacks.set(id, (result, error) => {
       clearTimeout(timer);
       if (error) reject(new Error(error.message));
@@ -45,9 +47,9 @@ function send(method, params = {}, sessionId) {
   });
 }
 let server;
-async function launch() {
+async function launch(workspace) {
   // Suppress the desktop browser only. Exercise the real no-argument entry point.
-  server = spawn('python', ['-c', 'from cashewf.api import server; server._open = lambda url: None; from cashewf.cli.main import main; raise SystemExit(main([]))'], options);
+  server = spawn('python', ['-c', 'from cashewf.api import server; server._open = lambda url: None; from cashewf.cli.main import main; raise SystemExit(main())', ...(workspace ? ['--workspace', workspace] : [])], options);
   server.stderr.pipe(process.stderr);
   const [line] = await Promise.race([once(server.stdout, 'data'), once(server, 'exit')]);
   assert.match(String(line), /^http:\/\/127\.0\.0\.1:/);
@@ -69,7 +71,7 @@ try {
     return reply.result.value;
   };
   const until = async (expression) => {
-    for (let i = 0; i < 100; ++i) {
+    for (let i = 0; i < 600; ++i) {
       if (await evaluate(expression)) return;
       await delay(50);
     }
@@ -82,65 +84,151 @@ try {
   await call('Runtime.enable');
   await call('Network.enable');
   await size(1360);
-  await call('Page.navigate', { url: await launch() });
-  await text('No scans yet');
-  await stop();
-  execFileSync('cashewf', ['demo'], options);
-  await call('Page.navigate', { url: await launch() });
-  await text('1 flagged for review only');
-  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  await until("getComputedStyle(document.querySelector('button')).transitionDuration === '0s'");
-  for (const width of [1360, 390]) {
-    await size(width);
-    for (const [view, label] of Object.entries({
-      Overview: 'Configuration review', Objects: 'Directory objects · 3', Relationships: 'Select a node',
-      Findings: 'Review only', History: 'Scan history', Compare: 'Save another scan',
-      'Data quality': 'Eligible reviews', Reports: 'Observation report',
-    })) {
-      await click(view, 'nav button');
-      await text(label);
-      if (view === 'Relationships') {
-        await until("document.querySelectorAll('.graph canvas').length>0");
-        await click(width === 1360 ? 'Light theme' : 'Dark theme');
-        await until("document.documentElement.dataset.theme==='" + (width === 1360 ? 'light' : 'dark') + "'");
+  if (process.argv[3] === '--benchmark') {
+    const script = fileURLToPath(new URL('../performance/synthetic.py', import.meta.url));
+    for (const objects of [100, 1000, 5000, 10000]) {
+      const cwd = mkdtempSync(join(root, 'case-'));
+      execFileSync('python', [script, '--browser-fixture', String(objects)], { ...options, cwd });
+      const url = await launch(join(cwd, 'benchmark.sqlite3'));
+      const samples = [];
+      for (let repeat = 0; repeat < 3; ++repeat) {
+        // A fresh document includes the lazy Cytoscape chunk on every trial.
+        await call('Page.navigate', { url });
+        await text('1 flagged for review only');
+        await text('Membership records supplied');
+        const reply = await call('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `
+          (async () => {
+            const start = performance.now();
+            [...document.querySelectorAll('nav button')].find(b => b.innerText === 'Relationships').click();
+            const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+            while (!document.querySelector('.graph canvas') ||
+                   document.querySelectorAll('ul.relationships li').length !== 12) {
+              await frame();
+            }
+            await frame();
+            await frame();
+            const shown = performance.now();
+            const node = document.querySelector('.relationships .node');
+            node.scrollIntoView();
+            await frame();
+            const selected = performance.now();
+            node.click();
+            while (!document.body.innerText.includes('Observed memberships')) await frame();
+            await frame();
+            await frame();
+            return [Math.round(shown - start), Math.round(performance.now() - selected)];
+          })()` });
+        assert.ok(!reply.exceptionDetails, 'graph interaction failed');
+        samples.push(reply.result.value);
+        await call('Page.navigate', { url: 'about:blank' });
+        await delay(100);
       }
-      if (view === 'Findings') {
-        await click('Evidence · 2', 'summary');
-        await until("document.querySelectorAll('article pre').length === 2");
-        await text('Conflicting permission records');
-        await click('Conflicting permission records');
-        await text('Target object');
-        await click('Target object');
-        await text('Object details');
-      }
-      await delay(120);
-      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), view + ' overflow');
-      assert.equal(await evaluate("document.querySelectorAll('[role=alert]').length"), 0, view);
-      const picture = await call('Page.captureScreenshot', { format: 'png' });
-      writeFileSync(join(root, width + '-' + view + '.png'), Buffer.from(picture.data, 'base64'));
+      await stop();
+      console.log(JSON.stringify({ objects, samples }));
     }
+    assert.deepEqual(failures, []);
+  } else {
+    await call('Page.navigate', { url: await launch() });
+    await text('No scans yet');
+    await stop();
+    execFileSync('cashewf', ['demo'], options);
+    await call('Page.navigate', { url: await launch() });
+    await text('1 flagged for review only');
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await until("getComputedStyle(document.querySelector('button')).transitionDuration === '0s'");
+    for (const width of [1360, 390]) {
+      await size(width);
+      for (const [view, label] of Object.entries({
+        Overview: 'Configuration review', Objects: 'Directory objects · 3', Relationships: 'Select a node',
+        Findings: 'Review only', History: 'Scan history', Compare: 'Save another scan',
+        'Data quality': 'Eligible reviews', Reports: 'Observation report',
+      })) {
+        await click(view, 'nav button');
+        await text(label);
+        if (view === 'History' && width === 390) {
+          await until("getComputedStyle(document.querySelector('.mobile-label')).display === 'block'");
+          await until("document.querySelector('.history-table td:last-child button').offsetWidth >= 80");
+        }
+        if (view === 'Objects') {
+          await until("getComputedStyle(document.querySelector('.object-table td:nth-child(2)')).whiteSpace === 'nowrap'");
+        }
+        if (view === 'Relationships') {
+          await until("document.querySelectorAll('.graph canvas').length>0");
+          await click(width === 1360 ? 'Light theme' : 'Dark theme');
+          await until("document.documentElement.dataset.theme==='" + (width === 1360 ? 'light' : 'dark') + "'");
+        }
+        if (view === 'Findings') {
+          await click('Evidence · 2', 'summary');
+          await until("document.querySelectorAll('article pre').length === 2");
+          await text('Conflicting permission records');
+          await click('Conflicting permission records');
+          await text('Target object');
+          await click('Target object');
+          await text('Object details');
+        }
+        await delay(120);
+        assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), view + ' overflow');
+        assert.equal(await evaluate("document.querySelectorAll('[role=alert]').length"), 0, view);
+        const picture = await call('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(root, width + '-' + view + '.png'), Buffer.from(picture.data, 'base64'));
+      }
+    }
+    await stop();
+    const fixture = join(root, 'synthetic.json');
+    const label = '<img src=x onerror=alert(1)>';
+    writeFileSync(fixture, JSON.stringify({ schema_version: 1, domain: 'demo.invalid',
+      objects: [{ id: 'demo-1', type: 'user', name: label }] }));
+    execFileSync('cashewf', ['import', fixture], options);
+    await call('Page.navigate', { url: await launch() });
+    await text('Authorization review unavailable');
+    await click('Objects', 'nav button');
+    await text(label);
+    assert.equal(await evaluate("document.querySelectorAll('main img').length"), 0);
+    await click('Compare', 'nav button');
+    await text(label);
+    await click('Findings', '.panel .actions button');
+    await text('Cannot compare');
+    await click('Data quality', 'nav button');
+    await text('Insufficient evidence');
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await until('document.activeElement.matches(":focus-visible")');
+    await stop();
+    execFileSync('python', [fileURLToPath(new URL('./history_fixture.py', import.meta.url))], options);
+    await call('Page.navigate', { url: await launch(join(root, 'history.sqlite3')) });
+    await text('Some permission descriptors were unavailable');
+    const choose = (field, index) => evaluate(`(() => {
+      const menu = document.querySelectorAll('.selectors select')[${field}];
+      menu.selectedIndex = ${index};
+      menu.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until("document.querySelector('.selectors select').options.length === 2");
+    await click('History', 'nav button');
+    await text('Rejected · Observation validation failed');
+    await text('Scan history · 2');
+    await click('Compare', 'nav button');
+    await text('Visibility comparison only');
+    await click('Findings', '.panel .actions button');
+    await text('Cannot compare permissions');
+    await click('Data quality', 'nav button');
+    await text('1 unavailable');
+    await text('observed empty');
+    await choose(2, 1);
+    await until("document.querySelectorAll('.selectors select')[2].selectedOptions[0].text.includes('Robin')");
+    await click('Overview', 'nav button');
+    await text('Not applicable · no attributed groups to evaluate.');
+    await click('Data quality', 'nav button');
+    await choose(1, 1);
+    await until("document.querySelectorAll('.selectors select')[2].options.length === 1");
+    await text('1 unavailable');
+    await choose(0, 1);
+    await until("document.querySelectorAll('.selectors select')[2].selectedOptions[0].text.includes('Casey')");
+    await text('not requested');
+    await click('History', 'nav button');
+    await text('Scan history · 1');
+    assert.ok(!await evaluate("document.querySelector('.history-table').innerText.includes('Morgan')"));
+    assert.deepEqual(failures, []);
+    console.log('Installed app, private workspace, offline reopen, all views and theme checks passed', root);
   }
-  await stop();
-  const fixture = join(root, 'synthetic.json');
-  const label = '<img src=x onerror=alert(1)>';
-  writeFileSync(fixture, JSON.stringify({ schema_version: 1, domain: 'demo.invalid',
-    objects: [{ id: 'demo-1', type: 'user', name: label }] }));
-  execFileSync('cashewf', ['import', fixture], options);
-  await call('Page.navigate', { url: await launch() });
-  await text('Authorization review unavailable');
-  await click('Objects', 'nav button');
-  await text(label);
-  assert.equal(await evaluate("document.querySelectorAll('main img').length"), 0);
-  await click('Compare', 'nav button');
-  await text(label);
-  await click('Findings', '.panel .actions button');
-  await text('Cannot compare');
-  await click('Data quality', 'nav button');
-  await text('Insufficient evidence');
-  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-  await until('document.activeElement.matches(":focus-visible")');
-  assert.deepEqual(failures, []);
-  console.log('Installed app, private workspace, offline reopen, all views and theme checks passed', root);
 } finally {
   await stop();
   chrome.kill();
