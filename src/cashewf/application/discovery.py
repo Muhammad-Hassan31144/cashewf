@@ -118,7 +118,7 @@ def _permission_findings(
 def save_scan(path: PathLike, data: dict) -> str:
     """Publish an observation, its collecting identity and analysis together."""
     payload = validate_live(data)
-    if data['schema_version'] not in (2, 3):
+    if data['schema_version'] not in (2, 3, 4):
         raise ValueError('scan requires domain and account GUIDs')
     if not Path(path).exists():
         init(path)
@@ -233,6 +233,9 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
          unresolved_memberships, unresolved_permissions, gpo_links, gpos) in rows:
         metadata = json.loads(payload) if source == 'ldaps_base' else {}
         identity = metadata.get('identity_guid')
+        diagnostic = metadata.get('diagnostics', {})
+        partial = (metadata.get('not_observed') or metadata.get('inventory', {}).get('truncated')
+                   or diagnostic.get('malformed') or diagnostic.get('unavailable'))
         domain_key = 'synthetic:' + domain if source == 'synthetic_fixture' else metadata.get(
             'domain_guid', 'unverified:' + key
         )
@@ -243,10 +246,12 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             unresolved_memberships=unresolved_memberships,
             unresolved_permissions=unresolved_permissions,
             gpo_links=gpo_links, gpos=gpos,
-            status=('Imported' if not metadata else 'Partial' if metadata['not_observed'] else 'Completed within scope'),
+            status=('Imported' if not metadata else 'Partial' if partial else 'Completed within scope'),
             id=key, domain_id=metadata.get('domain', domain), domain_key=domain_key,
             identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
             domain_sid=metadata.get('domain_sid'),
+            trust_source=diagnostic.get('trust_source', 'unknown'),
+            supplied_trusts=metadata.get('supplied_trusts'),
             trusts=metadata.get('trusts') if 'trusts' in metadata else None,
             source=source, coverage=coverage, scope=metadata.get('scope'),
             started_at=metadata.get('started_at'), ended_at=metadata.get('ended_at'),

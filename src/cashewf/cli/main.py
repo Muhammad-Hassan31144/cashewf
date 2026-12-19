@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from cashewf.auth.login import AuthenticationError, login
-from cashewf.application import discovery
+from cashewf.application import discovery, catalogue
 from cashewf.collection.ldap import CollectionError, collect, read_domain, read_observations, resolve_controller
 from cashewf.api.server import serve
 import json
@@ -95,7 +95,13 @@ def _dashboard(args) -> int:
             if evidence:
                 if evidence['domain_guid'] != data['domain_guid']:
                     raise CollectionError('CSH-INPUT-001', 'Trust evidence belongs to a different domain.')
-                data['trusts'] = evidence['trusts']
+                diagnostics = data.setdefault('diagnostics', dict(malformed=0, unavailable=0))
+                data['schema_version'] = 4
+                if diagnostics.get('trust_source') == 'directory':
+                    data['supplied_trusts'] = evidence['trusts']
+                else:
+                    diagnostics['trust_source'] = 'operator'
+                    data['trusts'] = evidence['trusts']
             print('Saving observations and reviewing available evidence…', file=sys.stderr)
             publishing = True
             discovery.save_scan(path, data)
@@ -282,6 +288,8 @@ def main(argv=None) -> int:
             raise CashewfError(ErrorCode.INPUT)
         if not 100 <= args.scan_page_size <= 2000:
             raise CashewfError(ErrorCode.INPUT)
+        if args.scan_domain or args.command in ('collect', 'demo', 'import'):
+            catalogue.collection()
         if args.command not in ("login", "doctor") and args.workspace is None:
             args.workspace = workspace.managed_path()
         if args.command in (None, "serve"):
@@ -402,6 +410,9 @@ def main(argv=None) -> int:
     except CollectionError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
         return 2 if exc.code == ErrorCode.INPUT.value else 1
+    except catalogue.CatalogueError:
+        print('CSH-CONFIG-001: Invalid catalogue. Check the installed package.', file=sys.stderr)
+        return 1
     except CashewfError as exc:
         code, status, message = exc.code, 2, "Invalid input. Use --help."
     except ValueError:

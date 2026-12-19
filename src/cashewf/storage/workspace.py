@@ -94,7 +94,7 @@ def _validate_unresolved_permissions(records, objects):
     for record in records:
         if type(record) is not dict or set(record) != {'target', 'trustee_sid', 'permission', 'effect'}:
             raise ValueError('invalid unresolved permission record')
-        if (record['target'] not in targets
+        if (type(record['target']) is not str or record['target'] not in targets
                 or type(record['trustee_sid']) is not str or not SID.fullmatch(record['trustee_sid'])
                 or type(record['permission']) is not str or not 1 <= len(record['permission']) <= 128
                 or not record['permission'].isprintable()
@@ -249,12 +249,12 @@ def store_revision(path, payload, domain, source):
 
 
 def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: str) -> str:
-    if source == 'ldaps_base':
-        data = json.loads(payload)
-        if validate_live(data) != payload or data.get('domain_guid', data['domain']) != domain:
-            raise ValueError('invalid canonical live revision')
-    elif source != 'synthetic_fixture':
-        raise ValueError('unknown revision source')
+    from cashewf.application.quality import decide
+    data = json.loads(payload)
+    decision = decide(data, source)
+    if (decision['decision'] == 'REJECTED' or data.get('domain_guid', data['domain']) != domain
+            or json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False) != payload):
+        raise ValueError('invalid canonical revision')
     key = hashlib.sha256(payload.encode()).hexdigest()
     cursor = db.execute(
         'INSERT INTO directory_revisions (id,payload,domain_id,source) VALUES (?,?,?,?) '
@@ -281,7 +281,7 @@ def validate_trusts(trusts: list) -> None:
 def validate_live(data: dict) -> str:
     if type(data) is not dict or type(data.get('schema_version')) is not int:
         raise ValueError('invalid live revision')
-    if data['schema_version'] not in (1, 2, 3):
+    if data['schema_version'] not in (1, 2, 3, 4):
         raise ValueError('invalid live revision')
 
     base_fields = {
@@ -302,6 +302,22 @@ def validate_live(data: dict) -> str:
     else:
         required, optional = base_fields | v2_fields | v3_core_fields, v3_optional_fields
 
+    if data['schema_version'] == 4:
+        required = required | {'diagnostics'}
+        optional = optional | {'supplied_trusts'}
+        diagnostic = data.get('diagnostics')
+        if (type(diagnostic) is not dict or set(diagnostic) != {'trust_source', 'malformed', 'unavailable'}
+                or diagnostic['trust_source'] not in ('directory', 'operator', 'not_requested')
+                or any(type(diagnostic[k]) is not int or not 0 <= diagnostic[k] <= 10000
+                       for k in ('malformed', 'unavailable'))
+                or (diagnostic['trust_source'] == 'not_requested' and data.get('trusts'))
+                or ('permission_records' not in data and (diagnostic['malformed'] or diagnostic['unavailable']))
+                or ('permission_records' in data) != ('unresolved_permissions' in data)):
+            raise ValueError('invalid observation diagnostics')
+        if 'supplied_trusts' in data:
+            if diagnostic['trust_source'] != 'directory':
+                raise ValueError('invalid trust attribution')
+            validate_trusts(data['supplied_trusts'])
     provided = set(data)
     if (required - provided) or (provided - required - optional):
         raise ValueError('invalid live revision')
@@ -322,7 +338,7 @@ def validate_live(data: dict) -> str:
         raise ValueError('invalid live revision scope')
 
     inventory = data.get('inventory')
-    if inventory is not None:
+    if 'inventory' in data:
         _validate_inventory(inventory)
 
     seen_ids: set[str] = set()
@@ -345,9 +361,12 @@ def validate_live(data: dict) -> str:
         seen_ids.add(obj['id'])
 
     scope_cf = {dn.casefold() for dn in scope}
-    if data['schema_version'] == 3:
+    if data['schema_version'] >= 3:
         missing_cf = {dn.casefold() for dn in missing}
         observed_cf = {o['dn'].casefold() for o in objects}
+        if (len(scope_cf) != len(scope) or len(missing_cf) != len(missing)
+                or len(observed_cf) != len(objects) or missing_cf & observed_cf):
+            raise ValueError('conflicting observation scope')
         if inventory is not None and inventory['mode'] == 'domain':
             base = _base_dn(data['domain'])
             if scope_cf != {base.casefold()}:
@@ -356,7 +375,7 @@ def validate_live(data: dict) -> str:
                    for dn in observed_cf | missing_cf):
                 raise ValueError('invalid live revision scope')
         else:
-            if not (missing_cf | observed_cf) >= scope_cf:
+            if not missing_cf <= scope_cf or not (missing_cf | observed_cf) >= scope_cf:
                 raise ValueError('invalid live revision scope')
             # Historical v3 payloads may contain GPOs read through gPLink.
             # Those are the only out-of-scope objects permitted.
@@ -368,7 +387,7 @@ def validate_live(data: dict) -> str:
         if len(set(seen_dns)) != len(scope) or set(seen_dns) != scope_cf:
             raise ValueError('invalid live revision scope')
 
-    if data['schema_version'] in (2, 3):
+    if data['schema_version'] >= 2:
         guid = data['domain_guid']
         if not isinstance(guid, str) or str(uuid.UUID(guid)) != guid or not uuid.UUID(guid).int:
             raise ValueError('invalid domain identity')
@@ -387,7 +406,9 @@ def validate_live(data: dict) -> str:
             if type(data['domain_sid']) is not str or not SID.fullmatch(data['domain_sid']):
                 raise ValueError('invalid domain SID')
 
-    if data['schema_version'] == 3:
+    if data['schema_version'] >= 3:
+        if type(data['relationships']) is not list or type(data['unresolved_memberships']) is not list:
+            raise ValueError('invalid relationship lists')
         groups = {o['id'] for o in objects if o['type'] == 'group'}
         ou_ids = {o['id'] for o in objects if o['type'] == 'ou'}
         pairs: set[tuple[str, str]] = set()
@@ -407,7 +428,7 @@ def validate_live(data: dict) -> str:
         for entry in data['unresolved_memberships']:
             if type(entry) is not dict or set(entry) != {'observed_id', 'observed_role', 'external_dn'}:
                 raise ValueError('invalid unresolved membership')
-            if (entry['observed_id'] not in seen_ids
+            if (type(entry['observed_id']) is not str or entry['observed_id'] not in seen_ids
                     or entry['observed_role'] not in ('member', 'group')
                     or type(entry['external_dn']) is not str
                     or not entry['external_dn'] or len(entry['external_dn']) > 2048):
@@ -423,7 +444,7 @@ def validate_live(data: dict) -> str:
         for entry in gpo_links:
             if type(entry) is not dict or set(entry) != {'ou_id', 'gpo_dn'}:
                 raise ValueError('invalid gpo link')
-            if (entry['ou_id'] not in link_owners
+            if (type(entry['ou_id']) is not str or entry['ou_id'] not in link_owners
                     or type(entry['gpo_dn']) is not str
                     or not entry['gpo_dn'] or len(entry['gpo_dn']) > 2048):
                 raise ValueError('invalid gpo link')
@@ -438,11 +459,13 @@ def validate_live(data: dict) -> str:
         if type(gpos) is not list:
             raise ValueError('invalid gpo metadata')
         gpo_ids = {o['id'] for o in objects if o['type'] == 'gpo'}
+        seen_gpos = set()
         for entry in gpos:
             if type(entry) is not dict or set(entry) != {'id', 'policy_guid', 'sys_path'}:
                 raise ValueError('invalid gpo metadata')
-            if entry['id'] not in gpo_ids:
+            if type(entry['id']) is not str or entry['id'] in seen_gpos or entry['id'] not in gpo_ids:
                 raise ValueError('gpo metadata without object')
+            seen_gpos.add(entry['id'])
             if (type(entry['policy_guid']) is not str or not entry['policy_guid']
                     or len(entry['policy_guid']) > 128):
                 raise ValueError('invalid gpo metadata')
@@ -456,6 +479,10 @@ def validate_live(data: dict) -> str:
             _validate_permissions(data['permission_records'], objects)
         if 'unresolved_permissions' in data:
             _validate_unresolved_permissions(data['unresolved_permissions'], objects)
+        for key in ('unresolved_memberships', 'unresolved_permissions'):
+            rows = data.get(key, [])
+            if len({tuple(sorted(row.items())) for row in rows}) != len(rows):
+                raise ValueError('duplicate unresolved evidence')
 
     return json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
@@ -477,7 +504,7 @@ def project_revision(db, key, payload, source):
                    (key, evidence, source, excerpt, obj['observed_at'], 'partial'))
         db.execute('INSERT INTO ad_objects VALUES (?,?,?,?,?,?,?,?)',
                    (key, oid, oid, obj['name'], obj['type'], obj.get('sid'), obj['dn'], evidence))
-    if data['schema_version'] == 3:
+    if data['schema_version'] >= 3:
         for rel in data.get('relationships', []):
             excerpt = json.dumps(rel, sort_keys=True, separators=(',', ':'))
             eid = hashlib.sha256(

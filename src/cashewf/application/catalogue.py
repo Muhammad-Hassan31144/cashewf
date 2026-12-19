@@ -1,0 +1,87 @@
+"""Closed JSON vocabulary. Definitions never supply code, queries or paths."""
+import json
+from importlib.resources import files
+
+MAX_BYTES = 65536
+
+
+class CatalogueError(ValueError):
+    """Safe public failure, without file contents or decoder diagnostics."""
+
+
+def require(condition: bool) -> None:
+    if not condition:
+        raise CatalogueError('Invalid or incompatible catalogue.')
+
+
+def _unique(pairs: list) -> dict:
+    data = dict(pairs)
+    require(len(data) == len(pairs))
+    return data
+
+
+def document(name: str, raw: bytes | None = None) -> list[dict]:
+    require(name in ('collection', 'controls'))
+    try:
+        if raw is None:
+            with files('cashewf.application').joinpath(name + '.json').open('rb') as stream:
+                raw = stream.read(MAX_BYTES + 1)
+        require(len(raw) <= MAX_BYTES)
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
+    except (OSError, ValueError, RecursionError):
+        raise CatalogueError('Unreadable catalogue.') from None
+    require(type(data) is dict and set(data) == {'version', 'definitions'})
+    require(type(data['version']) is int and data['version'] == 1)
+    entries = data['definitions']
+    require(type(entries) is list and 1 <= len(entries) <= 64)
+    seen = set()
+    for entry in entries:
+        require(type(entry) is dict and type(entry.get('id')) is str and entry['id'] not in seen)
+        seen.add(entry['id'])
+    return entries
+
+
+def prose(value: object) -> bool:
+    return type(value) is str and 0 < len(value) <= 1024 and value.isprintable() and bool(value.strip())
+
+
+# Adapter capabilities are closed. Changing a binding requires a compatible
+# normalizer and version review, even for a syntactically valid JSON file.
+_BINDINGS = {
+    'objects': ('object_identity', 'unique_identity', 'required', 10000,
+                       'id name type', 'dn sid observed_at'),
+    'relationships': ('object_refs', 'group_target', 'optional', 50000,
+                       'source target type', ''),
+    'permission_records': ('object_refs', 'principal_effect', 'optional', 10000,
+                       'principal target permission effect', ''),
+    'unresolved_memberships': ('external_ref', 'observed_endpoint', 'unresolved', 50000,
+                       'observed_id observed_role external_dn', ''),
+    'unresolved_permissions': ('external_ref', 'trustee_effect', 'unresolved', 10000,
+                       'target trustee_sid permission effect', ''),
+    'gpo_links': ('external_ref', 'link_owner', 'optional', 50000,
+                       'ou_id gpo_dn', ''),
+    'gpos': ('object_refs', 'policy_object', 'optional', 10000,
+                       'id policy_guid sys_path', ''),
+    'trusts': ('external_ref', 'direction', 'optional', 100,
+                       'target direction', 'type'),
+}
+
+
+def collection(raw: bytes | None = None) -> dict[str, dict]:
+    definitions = {}
+    for entry in document('collection', raw):
+        require(set(entry) == {'id', 'name', 'purpose', 'required', 'optional', 'max_records',
+                               'normalize', 'validate', 'depends_on', 'coverage'})
+        key = entry['id']
+        require(key in _BINDINGS and prose(entry['name']) and prose(entry['purpose']))
+        normalize, validation, coverage, maximum, fields, extras = _BINDINGS[key]
+        require((entry['normalize'], entry['validate'], entry['coverage']) == (normalize, validation, coverage))
+        require(type(entry['max_records']) is int and 1 <= entry['max_records'] <= maximum)
+        require(entry['depends_on'] == ([] if key in ('objects', 'trusts') else ['objects']))
+        required, optional = entry['required'], entry['optional']
+        require(type(required) is dict and bool(required) and type(optional) is dict)
+        require(set(required) == set(fields.split()) and set(optional) == set(extras.split()))
+        require(all(v == ('nullable_text' if k == 'sys_path' else 'text') for k, v in (required | optional).items()))
+        definitions[key] = entry
+    require(definitions.keys() == _BINDINGS.keys())
+    return definitions

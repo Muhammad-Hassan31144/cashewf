@@ -10,6 +10,7 @@ import struct
 from typing import Any
 from uuid import UUID
 
+from cashewf.application.catalogue import collection
 from cashewf.auth.login import AuthenticationError, authenticated_connection
 from cashewf.storage import workspace
 
@@ -355,7 +356,16 @@ def rights_label(mask: int) -> str:
     return ','.join(names)[:128]
 
 
-def _permission_evidence(records, sds, principals):
+def _record_descriptor(values, target, sds, diagnostic):
+    if not values:
+        diagnostic['unavailable'] += 1
+    elif not isinstance(values, (list, tuple)) or len(values) != 1 or not isinstance(values[0], (bytes, bytearray)):
+        diagnostic['malformed'] += 1
+    else:
+        sds.append((target, bytes(values[0])))
+
+
+def _permission_evidence(records, sds, principals, diagnostic=None):
     """Map DACL trustees to observed object IDs, keeping unattributed SIDs."""
     records_out: list[dict] = []
     unresolved: list[dict] = []
@@ -365,6 +375,8 @@ def _permission_evidence(records, sds, principals):
         try:
             aces = parse_security_descriptor(blob)
         except ValueError:
+            if diagnostic is not None:
+                diagnostic['malformed'] += 1
             continue
         for ace in aces:
             permission = rights_label(ace['mask'])
@@ -549,6 +561,8 @@ def read_observations(
     include_gpos: bool = False, provider: Callable[[], Any] | None = None,
     clock: Callable[[], str] = _now, tls_name: str | None = None,
 ) -> dict:
+    collection()
+    diagnostic = dict(trust_source='not_requested', malformed=0, unavailable=0)
     base, selected = _scope(host, domain, object_dns, account_scan=account_scan)
     if not account_scan and (include_permissions or include_gpos):
         # A payload without a collecting identity has no schema slot for these.
@@ -626,9 +640,7 @@ def read_observations(
                 attributes = _raw(entry)
                 raw_by_id[obj['id']] = attributes
                 if include_permissions:
-                    [sd] = attributes.get('ntsecuritydescriptor', [None])
-                    if isinstance(sd, (bytes, bytearray)):
-                        sds.append((obj['id'], bytes(sd)))
+                    _record_descriptor(attributes.get('ntsecuritydescriptor'), obj['id'], sds, diagnostic)
                 if obj['type'] == 'group':
                     for member_dn in _decode_dns(
                             _ranged_values(connection, dn, read_attributes, attributes,
@@ -689,7 +701,8 @@ def read_observations(
             payload['gpos'] = gpos
         if include_permissions:
             principals = {obj['id'] for obj in records if obj['type'] in ('user', 'group', 'computer')}
-            permissions, unresolved_permissions = _permission_evidence(records, sds, principals)
+            permissions, unresolved_permissions = _permission_evidence(records, sds, principals, diagnostic)
+            payload.update(schema_version=4, diagnostics=diagnostic)
             payload['permission_records'] = permissions
             payload['unresolved_permissions'] = unresolved_permissions
         return payload
@@ -706,6 +719,8 @@ def read_domain(
     clock: Callable[[], str] = _now, tls_name: str | None = None,
 ) -> dict:
     """Read a paged inventory of the selected domain, with memberships and trusts."""
+    collection()
+    diagnostic = dict(trust_source='directory', malformed=0, unavailable=0)
     if not 1 <= page_size <= 2000:
         raise ValueError('invalid page size')
     base = _base(domain)
@@ -775,9 +790,7 @@ def read_domain(
                 raw = _raw(entry)
                 raw_by_id[obj['id']] = raw
                 if include_permissions:
-                    [sd] = raw.get('ntsecuritydescriptor', [None])
-                    if isinstance(sd, (bytes, bytearray)):
-                        sds.append((obj['id'], bytes(sd)))
+                    _record_descriptor(raw.get('ntsecuritydescriptor'), obj['id'], sds, diagnostic)
                 if obj['type'] == 'group':
                     for member_dn in _decode_dns(
                             _ranged_values(connection, obj['dn'], attributes, raw,
@@ -813,9 +826,7 @@ def read_domain(
                 domain_raw = _raw(domain_entry)
                 raw_by_id[domain_obj['id']] = domain_raw
                 if include_permissions:
-                    [sd] = domain_raw.get('ntsecuritydescriptor', [None])
-                    if isinstance(sd, (bytes, bytearray)):
-                        sds.append((domain_obj['id'], bytes(sd)))
+                    _record_descriptor(domain_raw.get('ntsecuritydescriptor'), domain_obj['id'], sds, diagnostic)
 
             trusts = _trusts(connection, base)
             gpo_links = _group_links(records, raw_by_id, [])
@@ -830,7 +841,8 @@ def read_domain(
         raise CollectionError('CSH-LDAP-002', 'Directory connection interrupted. No scan was saved.') from None
 
     payload = {
-        'schema_version': 3, 'domain': domain.casefold(), 'controller': host.casefold(),
+        'schema_version': 4, 'diagnostics': diagnostic,
+        'domain': domain.casefold(), 'controller': host.casefold(),
         'started_at': started_at, 'ended_at': clock(),
         'scope': [base], 'not_observed': [], 'objects': records,
         'domain_guid': domain_guid, 'identity_guid': user['id'],
@@ -845,7 +857,7 @@ def read_domain(
         payload['domain_sid'] = domain_sid
     if include_permissions:
         principals = {obj['id'] for obj in records if obj['type'] in ('user', 'group', 'computer')}
-        permissions, unresolved_permissions = _permission_evidence(records, sds, principals)
+        permissions, unresolved_permissions = _permission_evidence(records, sds, principals, diagnostic)
         payload['permission_records'] = permissions
         payload['unresolved_permissions'] = unresolved_permissions
     return payload
@@ -859,6 +871,7 @@ def scan(
     resolver: Callable[[str], list[str]] | None = None,
 ) -> dict:
     """Select a scoped or domain-wide read and return a validated payload."""
+    collection()
     controller = host or resolve_controller(domain, resolver=resolver)
     if inventory:
         return read_domain(controller, domain, principal, password,

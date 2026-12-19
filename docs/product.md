@@ -170,3 +170,7 @@ Public diagnostics use stable code, phase, category, operation, safe message, re
 |All|CSH-CORE|Sanitized unexpected error or interruption, preserve prior state|
 
 Existing limits include 2 MB fixture input, 20 named scope entries, 10,000 synthetic objects, 50,000 memberships or policy links, 10,000 permission records per list and 100 assessed identities. Connect and receive timeouts are 5 seconds each. Graph and page cap 100. These do not constitute aggregate RAM or wall-clock guarantees. Track whole-operation and response budgets in the ledger.
+
+### Compatibility details for observation diagnostics
+
+[collection.json](../src/cashewf/application/collection.json) defines bounded lists. Each required field occurs once and each optional field at most once. Only nullable_text accepts null. Native payload v4 extends v3 with diagnostics (trust_source of directory, operator or not_requested, malformed and unavailable descriptor counts) and optional supplied_trusts when directory and operator evidence coexist. This affects new domain inventories, permission reads and supplied trust evidence. Existing scoped payloads without those features stay v3. Older clients cannot interpret v4 payloads. Keep backups before mixing clients. SQLite and fixture versions are unchanged. Only parse failures visible to the adapter are counted. Unsupported descriptor semantics and historical omissions cannot be reconstructed.

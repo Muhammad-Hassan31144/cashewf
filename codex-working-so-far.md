@@ -33,6 +33,12 @@ Paths under src/cashewf unless qualified. Grouped files share the cited behavior
 ## Dependency-ordered TODO and evidence
 
 - [x] Define architecture, ERD, workflow, contracts and matrix. Baseline unit suite passed 103 tests.
-- [ ] I. Catalogue preflight, category validation, atomic publication and reproducible decisions.
+- [x] I. Catalogue preflight, category validation, atomic publication and reproducible decisions.
 - [ ] II. Identity conflicts, validated evidence, versioned defensive rule and deterministic module outcomes.
 - [ ] III. Shared CLI/API, React views, themes, graph, reports and installed verification.
+
+### Input milestone
+
+[VERIFIED] Added packaged collection.json, catalogue.py and quality.py. Preflight runs before CLI credentials and native reads. Both sources pass the canonical publication gate. New native payload v4 carries optional evidence diagnostics and trust provenance. It needs this reader, with no SQLite migration. Existing v1–3 records remain readable. No change to what is requested over the network. Descriptor failures reduce coverage. Rejected canonical records abort the transaction. Missing older evidence cannot establish request intent. Counts cover known parse failures, not every unsupported descriptor feature. The adapter still owns protocol fields and queries.
+
+PYTHONPATH=src python3 -m unittest discover -s tests/unit -q passed 108 tests, including five new quality tests. No live traffic. The release branch already contained scoped and inventory modes.
