@@ -22,8 +22,13 @@ def populate(path: Path) -> None:
         )
         if index:
             payload.update(permission_records=[], unresolved_permissions=[])
-        discovery.save_scan(path, payload)
+        counts = {'objects': {'sid': {'not_returned': 1}}}
+        if index == 2:
+            counts['permission_records'] = {'descriptor': {'unavailable': 1}}
+        discovery.save_scan(path, payload, decoding=counts)
     workspace.record_failure(path, stamp, 'lab.invalid', 'Example', 'Observation validation failed')
+    workspace.record_failure(path, stamp, 'lab.invalid', 'Example', 'Interrupted')
+    workspace.record_failure(path, stamp, 'lab.invalid', 'Example', 'Evidence limit exceeded')
 
 
 def policy_pair(path: Path) -> None:

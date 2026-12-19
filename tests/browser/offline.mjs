@@ -47,9 +47,10 @@ function send(method, params = {}, sessionId) {
   });
 }
 let server;
-async function launch(workspace) {
+async function launch(workspace, smallBuffer = false) {
   // Suppress the desktop browser only. Exercise the real no-argument entry point.
-  server = spawn('python', ['-c', 'from cashewf.api import server; server._open = lambda url: None; from cashewf.cli.main import main; raise SystemExit(main())', ...(workspace ? ['--workspace', workspace] : [])], options);
+  server = spawn('python', ['-c', 'from cashewf.api import server; ' +
+    (smallBuffer ? 'server.MAX_RESPONSE = 7200; ' : '') + 'server._open = lambda url: None; from cashewf.cli.main import main; raise SystemExit(main())', ...(workspace ? ['--workspace', workspace] : [])], options);
   server.stderr.pipe(process.stderr);
   const [line] = await Promise.race([once(server.stdout, 'data'), once(server, 'exit')]);
   assert.match(String(line), /^http:\/\/127\.0\.0\.1:/);
@@ -206,11 +207,21 @@ try {
         const report = JSON.parse(content);
         assert.equal(report.context.effective_access, 'unknown');
         assert.equal(report.assessments.items[0].evidence_ids.length, 2);
+        assert.ok(report.assessments.items[0].evidence_ids.every(ref => report.evidence.some(row =>
+          row.id === ref && row.dir_id === report.context.revision)));
+        assert.ok(report.context.catalogue_id);
       } else {
         assert.match(content, /evidence_ids/);
         assert.match(content, /assessment,/);
       }
     }
+    await stop();
+    await call('Page.navigate', { url: await launch(undefined, true) });
+    await text('Discovery Board');
+    await click('Reports', 'nav button');
+    await click('Export JSON');
+    await text('No partial result was sent');
+    await capture('390-Download-limit');
     await stop();
     const fixture = join(root, 'synthetic.json');
     const label = '<img src=x onerror=alert(1)>';
@@ -242,6 +253,12 @@ try {
     await until("document.querySelector('.selectors select').options.length === 2");
     await click('History', 'nav button');
     await text('Rejected · Observation validation failed');
+    await text('Multiple domain identities use this name');
+    await text('Reviews skipped');
+    await text('Reduce the workload');
+    await text('Interrupted');
+    await until("getComputedStyle(document.querySelector('.failure-table td')).display === 'block'");
+    await capture('390-Failures');
     await text('Scan history · 2');
     await click('Compare', 'nav button');
     await text('Visibility comparison only');
@@ -250,6 +267,9 @@ try {
     await click('Data quality', 'nav button');
     await text('1 unavailable');
     await text('observed empty');
+    await click('Field details', 'summary');
+    await text('not returned');
+    await capture('390-Decoding');
     await choose(2, 1);
     await until("document.querySelectorAll('.selectors select')[2].selectedOptions[0].text.includes('Robin')");
     await click('Overview', 'nav button');
@@ -296,6 +316,35 @@ try {
       await text('Scope · complete within scope');
       await click('Inspect evidence gaps');
       await text('CN=External group');
+    }
+    await stop();
+    const fixtureScript = fileURLToPath(new URL('../performance/synthetic.py', import.meta.url));
+    execFileSync('python', [fixtureScript, '--browser-fixture', '1000'], options);
+    await call('Page.navigate', { url: await launch(join(root, 'benchmark.sqlite3')) });
+    await text('1 flagged for review only');
+    for (const width of [1360, 390]) {
+      await size(width);
+      await click('Relationships', 'nav button');
+      await text('Next edges');
+      await click('Next edges');
+      await text('Displaying edges 13');
+      await evaluate("document.querySelector('.relationships .node').click()");
+      await text('Observed memberships');
+      await click('Next', '[aria-label="Membership pages"] button');
+      await text('26–50 of 999');
+      await click('Next', '[aria-label="Finding pages"] button');
+      await text('26–50 of 1099');
+      await click('Close');
+      await evaluate("document.querySelectorAll('ul.relationships button.node')[1].click()");
+      await text('Explore neighborhood');
+      await click('Explore neighborhood');
+      await text('Neighborhood · Group');
+      await until("document.querySelectorAll('ul.relationships li').length === 1");
+      await capture(width + '-Neighborhood');
+      await click('Back to assessed relationships');
+      await text('Next edges');
+      await click('Overview', 'nav button');
+      await text('1 flagged for review only');
     }
     await stop();
     const expired = new URL(await launch(join(root, 'policy.sqlite3')));

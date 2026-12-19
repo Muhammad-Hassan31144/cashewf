@@ -12,6 +12,8 @@ const explanations = {
   target_type_conflict: 'The matching object has a different recorded type.',
   unresolved_member_endpoint: 'Only one endpoint of this membership was observed.',
   unresolved_trustee: 'The recorded trustee could not be attributed to an observed principal.',
+  decoding_gap: 'Some optional information was unavailable or could not be decoded.',
+  malformed: 'No valid records could be evaluated in this category.',
   descriptor_gaps: 'Some descriptors could not be read or interpreted.',
   evaluation_failed: 'A module failed validation. Its results were withheld.',
   missing: 'This category was omitted. Earlier request details may be unknown.',
@@ -35,6 +37,7 @@ export function Uncertainties({ scan, Detail }) {
           <span className="badge">{row.review_only ? 'Review only' : human(row.reason)}</span>
           <h3>{human(row.category).replaceAll('-', ' ')}</h3>
           <p>{explanations[row.reason] ?? 'Recorded effects differ. Effective access remains unknown.'}</p>
+          {row.counts && <p>{human(row.field)} · {Object.entries(row.counts).map(([k,n]) => human(k) + ' ' + n).join(' · ')}</p>}
           {row.reference && <p className="identifier">{row.reference}</p>}
           {(row.unavailable > 0 || row.malformed > 0) && <p>{row.unavailable} unavailable · {row.malformed} malformed</p>}
           {row.object_id && <button className="link" onClick={() => select(row.object_id)}>Inspect recorded object</button>}
