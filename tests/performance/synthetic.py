@@ -35,7 +35,7 @@ def fixture(n: int) -> dict:
     }
 
 
-def measure(n: int, db: Path, http: bool = True) -> dict:
+def measure(n: int, db: Path, http: bool = True, *, cold_graph: bool = False) -> dict:
     times = {'objects': n}
 
     def timed(key, func, *args):
@@ -70,7 +70,11 @@ def measure(n: int, db: Path, http: bool = True) -> dict:
                 'assessments': f'assessments?revision={revision}&limit=25',
                 'graph': f'graph?run={run}&origin={origin}&limit=100&permissions=1',
             }
-            for key, route in routes.items():
+            # The standard workflow primes the projection via assessments.
+            # The cold probe makes graph the first request on a new reader.
+            keys = ('graph',) if cold_graph else routes
+            for key in keys:
+                route = routes[key]
                 start = perf_counter_ns()
                 with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=120)) as client:
                     client.request('GET', '/api/' + route, headers={'Authorization': 'Bearer ' + token})
@@ -95,13 +99,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--worker', type=int, choices=SIZES)
     parser.add_argument('--browser-fixture', type=int, choices=SIZES)
+    parser.add_argument('--cold-graph', type=int, choices=SIZES,
+                        help='Measure a graph request before the dashboard primes the server reader.')
     args = parser.parse_args()
     if args.browser_fixture:
         # Never select the user's managed path. The browser test supplies an empty temp directory.
         measure(args.browser_fixture, Path('benchmark.sqlite3'), http=False)
-    elif args.worker:
+    elif args.worker or args.cold_graph:
         with TemporaryDirectory() as tmp:
-            print(json.dumps(measure(args.worker, Path(tmp) / 'bench.sqlite3')))
+            print(json.dumps(measure(args.worker or args.cold_graph, Path(tmp) / 'bench.sqlite3',
+                                     cold_graph=bool(args.cold_graph))))
     else:
         for n in SIZES:
             results = [json.loads(subprocess.check_output(

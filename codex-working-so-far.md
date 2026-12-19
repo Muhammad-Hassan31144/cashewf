@@ -1,6 +1,8 @@
 # Cashewf reconciliation and working record
 
-[Product, diagrams, contracts and test gates](docs/product.md) govern the work. Baseline f86f6e1 on release/hardening. The maintainer superseded historical sequencing with Input → Processing → Output. Approved the permission evidence consistency review only, no migration. Approved only tailwindcss and @tailwindcss/vite 4.1.18 as direct build dependencies. Keep the native reader and scope unchanged. No deployment, publishing or client data.
+[Product, diagrams, contracts and test gates](docs/product.md) govern the work. Baseline f86f6e1 on release/hardening. The maintainer superseded historical sequencing with Input → Processing → Output. Approved permission evidence consistency and subsequently D1 policy link integrity. Both remain review-only. No migration. Approved only tailwindcss and @tailwindcss/vite 4.1.18 as direct build dependencies. Keep the native reader and scope unchanged. No deployment, publishing or client data.
+
+See [gap closure from 2fb28e7](#gap-closure-from-2fb28e7) for the current results. Earlier reviews below preserve what was verified at each milestone.
 
 ## Functional verification at 83b4b7a and review corrections
 
@@ -110,3 +112,18 @@ Use `git diff --name-status 83b4b7a HEAD` for this review and `git diff --name-s
 **II.4b, III.5b follow-up.** New automatic scan publications record the validated catalogue digest in the existing immutable history store. Comparison distinguishes mismatched publication digests from current re-evaluation. Older history remains untouched and reports unknown publication provenance. Added self-reference, unstructured metadata, changed catalogue and repeat-save regressions. 148 unit tests passed. No DDL or observation payload change.
 
 **I.3b, I.4b, I.5a, III.3d.** Added native field counts for omitted optional values and explicitly unavailable paths. Count supplied trust evidence against aggregate intake. A tightened byte or aggregate admission budget no longer rejects earlier saved revisions during quality read. Preserve the explicit operational RSS and time guards on processing. Added a procfs-restricted Linux fallback and accurate skip reasons in CLI summaries. All 150 unit tests passed.
+
+### III.4 and III.6c installed benchmarks
+
+[VERIFIED] The gap_closure section in [benchmark.json](docs/benchmark.json) compares a fresh measurement of 2fb28e7 with application code at 46a5565 on the same Linux machine. The earlier series is unchanged. Three worker samples and three Chrome trials per size used the same partial v3 fixture, one user, N−1 direct memberships, N/10 permission groups and one opposing pair. The repeat baseline retains worker medians and Chrome pairs. The new series includes individual samples.
+
+|Objects|Graph HTTP ms before → after|Open ms before → after|Inspect ms before → after|
+|---:|---:|---:|---:|
+|100|14.88 → 6.69|380 → 382|67 → 50|
+|1,000|92.19 → 38.86|595 → 381|133 → 50|
+|5,000|536.50 → 176.55|1,782 → 398|550 → 67|
+|10,000|949.54 → 362.71|2,834 → 410|1,117 → 67|
+
+Run `python tests/performance/synthetic.py` from the installed environment and `node tests/browser/offline.mjs /path/to/installed --benchmark` externally. Graph HTTP reads 100 edges after assessments have verified the projection. Truncation and partial collection are asserted separately. Chrome starts from Overview after review and membership status appear. Opening includes the canvas, 12 text edges and two frames. Inspection measures a text node click through membership details plus two frames. All three dashboard medians met 500/1,500/300 ms at 10k. At that size quality took 51.33 ms, ingestion 561.34 ms, analysis 244.13 ms and controls 744.12 ms. DB size was 30,089,216 bytes and worker peak RSS 155,772 KiB. Assessments HTTP rose from 802.69 to 883.57 ms. These are three-sample observations on one topology.
+
+**Cold exception.** Three fresh servers reading one database gave a 915.45 ms median. To reproduce with a fresh database per trial, run `python tests/performance/synthetic.py --cold-graph 10000` three times. This gave 1,102.44 ms median with graph as the first HTTP request. Cold verification exceeds 500 ms. A fresh reader still rebuilds and checks the projection and selected run. Keep these checks. If first-use latency is required, profile and reduce duplicate decoding during that replay. Preparing the same verified snapshot when the user selects an observation can move waiting time to selection. It cannot reduce total cold work. The original worker path also passed a 100-object smoke check after adding this option.
