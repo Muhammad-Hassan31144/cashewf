@@ -1,7 +1,7 @@
 // Node 22 build-time test. Run with a clean installed venv and a local Chrome.
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -120,6 +120,14 @@ try {
           })()` });
         assert.ok(!reply.exceptionDetails, 'graph interaction failed');
         samples.push(reply.result.value);
+        if (repeat === 2) {
+          await text('Display limited to the first 12 edges');
+          await click('Show more relationships');
+          await text('Display limited to the first 32 edges');
+          await until("document.querySelectorAll('ul.relationships li').length === 32");
+          await click('Collapse to 12 edges');
+          await until("document.querySelectorAll('ul.relationships li').length === 12");
+        }
         await call('Page.navigate', { url: 'about:blank' });
         await delay(100);
       }
@@ -171,6 +179,22 @@ try {
         assert.equal(await evaluate("document.querySelectorAll('[role=alert]').length"), 0, view);
         const picture = await call('Page.captureScreenshot', { format: 'png' });
         writeFileSync(join(root, width + '-' + view + '.png'), Buffer.from(picture.data, 'base64'));
+      }
+    }
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: root });
+    for (const format of ['json', 'csv']) {
+      await click('Export ' + format.toUpperCase());
+      const path = join(root, 'cashewf-fixture.' + format);
+      for (let i = 0; i < 200 && !existsSync(path); ++i) await delay(50);
+      const content = readFileSync(path, 'utf8');
+      assert.match(content, /permission-effect-consistency/);
+      if (format === 'json') {
+        const report = JSON.parse(content);
+        assert.equal(report.context.effective_access, 'unknown');
+        assert.equal(report.assessments.items[0].evidence_ids.length, 2);
+      } else {
+        assert.match(content, /evidence_ids/);
+        assert.match(content, /assessment,/);
       }
     }
     await stop();
