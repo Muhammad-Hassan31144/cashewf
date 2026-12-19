@@ -33,6 +33,30 @@ def permission_rows(db: sqlite3.Connection, revision: str) -> list[dict]:
     return rows
 
 
+def _check_permission_rows(db: sqlite3.Connection, revision: str, rows: list[dict]) -> None:
+    """Bind adapter output to the verified revision before grouping or filtering."""
+    indexed = {}
+    for row in rows:
+        if type(row) is not dict or type(row.get('evidence_id')) is not str or row['evidence_id'] in indexed:
+            raise EvaluationError('invalid evidence attribution')
+        indexed[row['evidence_id']] = row
+    for ref, principal, category, name, target, resource, permission, effect in db.execute(
+        """SELECT e.id,p.object_id,p.type,p.name,t.object_id,t.name,
+                  json_extract(e.excerpt,'$.permission'),json_extract(e.excerpt,'$.effect')
+           FROM evidence_records e
+           JOIN ad_objects p ON p.dir_id=e.dir_id AND p.fixture_id=json_extract(e.excerpt,'$.principal')
+           JOIN ad_objects t ON t.dir_id=e.dir_id AND t.fixture_id=json_extract(e.excerpt,'$.target')
+           WHERE e.dir_id=? AND json_type(e.excerpt,'$.principal')='text'""", (revision,)
+    ):
+        if indexed.pop(ref, None) != dict(
+                evidence_id=ref, principal=principal, category=category, target=target,
+                labels=dict(principal=name, target=resource), permission=permission, effect=effect):
+            raise EvaluationError('misattributed evidence')
+    if indexed:
+        raise EvaluationError('unknown evidence')
+
+
+SOURCE_CHECKS: dict[str, Callable] = {'permission_records': _check_permission_rows}
 SOURCES: dict[str, Callable] = {'permission_records': permission_rows}
 OPERATORS: dict[str, Callable] = {'max_distinct': lambda values, expected: len(set(values)) <= expected}
 
@@ -103,11 +127,13 @@ def evaluate(path: str | Path, revision: str) -> dict:
                     summary['verdict'] = 'unable_to_evaluate'
                 continue
             try:
-                if rule['source'] not in SOURCES or rule['operator'] not in OPERATORS:
+                if (rule['source'] not in SOURCES or rule['source'] not in SOURCE_CHECKS
+                        or rule['operator'] not in OPERATORS):
                     raise EvaluationError('unsupported module')
                 rows = SOURCES[rule['source']](db, revision)
-                if len(rows) != categories[rule['source']]['count']:
+                if type(rows) is not list or len(rows) != categories[rule['source']]['count']:
                     raise EvaluationError('incomplete evidence')
+                SOURCE_CHECKS[rule['source']](db, revision, rows)
                 results = _execute(rule, revision, rows)
             except EvaluationError:
                 summary.update(status='failed', verdict='unable_to_evaluate', code='CSH-ANALYSIS-001')

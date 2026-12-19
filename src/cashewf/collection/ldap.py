@@ -12,9 +12,9 @@ from uuid import UUID
 
 from cashewf.application.catalogue import collection
 from cashewf.auth.login import AuthenticationError, authenticated_connection
+from cashewf.context import controller_host as _controller_host, validate_domain
 from cashewf.storage import workspace
 
-DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.IGNORECASE | re.ASCII)
 RDN = re.compile(r'(?:CN|OU)=[^,=+;<>"\\\x00-\x1f\x7f]{1,256}', re.IGNORECASE)
 TYPES = ('computer', 'container', 'group', 'organizationalunit', 'user')
 GPO_CLASS = 'grouppolicycontainer'
@@ -70,26 +70,8 @@ def _principal(principal: str, domain: str) -> str:
     return principal
 
 
-def _controller_host(host: str, domain: str) -> str:
-    """Accept an in-domain controller hostname or an explicit IP override."""
-    if host.casefold() == domain.casefold():
-        # The domain hostname is a valid controller target when it resolves.
-        return host
-    try:
-        ipaddress.ip_address(host)
-        return host
-    except ValueError:
-        pass
-    if (not host.casefold().endswith('.' + domain.casefold())
-            or not all(DNS_LABEL.fullmatch(label) for label in host.split('.'))):
-        raise ValueError('controller must be a hostname in the selected domain or an IP address')
-    return host
-
-
 def _scope(host: str, domain: str, dns: list[str], *, account_scan: bool = False) -> tuple[str, list[str]]:
-    labels = domain.split('.')
-    if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
-        raise ValueError('invalid domain')
+    validate_domain(domain)
     _controller_host(host, domain)
     base = _base(domain)
     suffix = ',' + base.casefold()
@@ -724,9 +706,7 @@ def read_domain(
     if not 1 <= page_size <= 2000:
         raise ValueError('invalid page size')
     base = _base(domain)
-    labels = domain.split('.')
-    if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
-        raise ValueError('invalid domain')
+    validate_domain(domain)
     _controller_host(host, domain)
     principal = _principal(principal, domain)
     started_at = clock()
@@ -1004,9 +984,7 @@ def resolve_controller(domain: str, *, resolver: Callable[[str], list[str]] | No
     Falls back to the domain hostname when no SRV record is available; the
     caller still has to supply a certificate that matches the selected host.
     """
-    labels = domain.split('.')
-    if len(labels) < 2 or len(domain) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
-        raise ValueError('invalid domain')
+    validate_domain(domain)
     try:
         hosts = (resolver or _dns_srv)('_ldap._tcp.dc._msdcs.' + domain)
     except OSError:

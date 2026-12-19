@@ -10,6 +10,8 @@ from importlib.resources import files
 from pathlib import Path
 from contextlib import closing, contextmanager
 
+from cashewf.context import controller_host, validate_domain
+
 SCHEMA_VERSION = 4
 SID = re.compile(r'S-\d+-\d+(?:-\d+)+')
 OBJECT_TYPES = ('user', 'group', 'computer', 'ou', 'container', 'gpo')
@@ -326,6 +328,8 @@ def validate_live(data: dict) -> str:
         value = data[field]
         if type(value) is not str or not value or len(value) > 253:
             raise ValueError('invalid live revision metadata')
+    validate_domain(data['domain'])
+    controller_host(data['controller'], data['domain'])
     started, ended = (datetime.fromisoformat(data[field]) for field in ('started_at', 'ended_at'))
     if started.utcoffset() != timedelta(0) or ended.utcoffset() != timedelta(0) or ended < started:
         raise ValueError('invalid observation interval')
@@ -361,18 +365,19 @@ def validate_live(data: dict) -> str:
         seen_ids.add(obj['id'])
 
     scope_cf = {dn.casefold() for dn in scope}
+    missing_cf = {dn.casefold() for dn in missing}
+    observed_cf = {o['dn'].casefold() for o in objects}
+    if any(not uuid.UUID(key).int for key in seen_ids):
+        raise ValueError('invalid object identity')
+    if (len(scope_cf) != len(scope) or len(missing_cf) != len(missing)
+            or len(observed_cf) != len(objects) or missing_cf & observed_cf):
+        raise ValueError('conflicting observation scope')
+    base = _base_dn(data['domain']).casefold()
+    if any(dn != base and not dn.endswith(',' + base) for dn in scope_cf | missing_cf | observed_cf):
+        raise ValueError('invalid live revision scope')
     if data['schema_version'] >= 3:
-        missing_cf = {dn.casefold() for dn in missing}
-        observed_cf = {o['dn'].casefold() for o in objects}
-        if (len(scope_cf) != len(scope) or len(missing_cf) != len(missing)
-                or len(observed_cf) != len(objects) or missing_cf & observed_cf):
-            raise ValueError('conflicting observation scope')
         if inventory is not None and inventory['mode'] == 'domain':
-            base = _base_dn(data['domain'])
-            if scope_cf != {base.casefold()}:
-                raise ValueError('invalid live revision scope')
-            if any(dn != base.casefold() and not dn.endswith(',' + base.casefold())
-                   for dn in observed_cf | missing_cf):
+            if scope_cf != {base}:
                 raise ValueError('invalid live revision scope')
         else:
             if not missing_cf <= scope_cf or not (missing_cf | observed_cf) >= scope_cf:
@@ -382,17 +387,13 @@ def validate_live(data: dict) -> str:
             for obj in objects:
                 if obj['dn'].casefold() not in scope_cf and obj['type'] != 'gpo':
                     raise ValueError('invalid live revision scope')
-    else:
-        seen_dns = [dn.casefold() for dn in missing] + [obj['dn'].casefold() for obj in objects]
-        if len(set(seen_dns)) != len(scope) or set(seen_dns) != scope_cf:
-            raise ValueError('invalid live revision scope')
+    elif missing_cf | observed_cf != scope_cf:
+        raise ValueError('invalid live revision scope')
 
     if data['schema_version'] >= 2:
         guid = data['domain_guid']
         if not isinstance(guid, str) or str(uuid.UUID(guid)) != guid or not uuid.UUID(guid).int:
             raise ValueError('invalid domain identity')
-        if any(not uuid.UUID(key).int for key in seen_ids):
-            raise ValueError('invalid object identity')
         if guid in seen_ids and not any(
                 o['id'] == guid and o['type'] == 'container' for o in objects):
             raise ValueError('invalid domain identity')

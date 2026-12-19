@@ -316,14 +316,7 @@ def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '',
     return dict(items=items, total=total, offset=offset, limit=limit)
 
 
-def observations(path: PathLike, before: str, after: str, offset: int, limit: int, kind='objects') -> dict:
-    diff = compare_directory(path, before, after)
-    if not diff['comparable'] and not diff['visibility_only']:
-        raise ValueError('different or unverified domains')
-    if kind == 'objects':
-        return {**_page(diff['objects'], offset, limit), 'visibility_only': diff['visibility_only']}
-    if kind not in ('memberships', 'findings'):
-        raise ValueError('unknown comparison')
+def _missing_evidence(path, before, after, kind):
     scans = []
     for revision in (before, after):
         rows = collections(path, revision)
@@ -335,8 +328,27 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
         required['permissions'] = 'permission_records'
     missing = [label for label, field in required.items() if any(
         s[field] is None or (label == 'permissions' and s['permission_gaps']) for s in scans)]
+    return missing, len(missing) == len(required)
+
+
+def _shared_findings(first, second, missing):
+    if not missing:
+        return first, second
+    allowed = RULE_ID if 'permissions' in missing else 'permission-evidence'
+    return tuple([item for item in rows if item['rule_id'] == allowed] for rows in (first, second))
+
+
+def observations(path: PathLike, before: str, after: str, offset: int, limit: int, kind='objects') -> dict:
+    diff = compare_directory(path, before, after)
+    if not diff['comparable'] and not diff['visibility_only']:
+        raise ValueError('different or unverified domains')
+    if kind == 'objects':
+        return {**_page(diff['objects'], offset, limit), 'visibility_only': diff['visibility_only']}
+    if kind not in ('memberships', 'findings'):
+        raise ValueError('unknown comparison')
+    missing, unavailable = _missing_evidence(path, before, after, kind)
     context = {'visibility_only': diff['visibility_only'], 'missing_inputs': missing}
-    if len(missing) == len(required):
+    if unavailable:
         return {**_page([], offset, limit), **context, 'unavailable': True}
     names = {side: {o['object_id']: o[side]['name'] for o in diff['objects'] if o[side]}
              for side in ('before', 'after')}
@@ -349,15 +361,19 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
                              if edge[side + '_evidence'] else None)
             rows.append(row)
     elif kind == 'findings':
-        a, b = (_scan_findings(path, revision) for revision in (before, after))
+        a, b = (_scan_analysis(path, revision) for revision in (before, after))
         if a is None or b is None:
             return {**_page([], offset, limit), **context, 'unavailable': True, 'missing_analysis': True}
-        if missing:
-            # Compare only evidence categories supplied on both sides.
-            allowed = RULE_ID if 'permissions' in missing else 'permission-evidence'
-            a, b = ([item for item in rows if item['rule_id'] == allowed] for rows in (a, b))
+        selections = [history.load(path, 'set', run['identity_id'])['identities'] for run in (a, b)]
+        if selections[0] != selections[1]:
+            context.update(visibility_only=True, different_selection=True)
+        a, b = _shared_findings(a['findings'], b['findings'], missing)
         for change in _finding_changes(a, b, ['dir_id']):
-            row = {'status': change['status']}
+            status = change['status']
+            if context['visibility_only']:
+                status = {'modified': 'values_differ', 'newly_observed': 'only_in_second',
+                          'not_observed': 'only_in_first'}.get(status, status)
+            row = {'status': status}
             for side in names:
                 item = change[side]
                 row[side] = _describe(item, names[side]) if item else None
@@ -420,8 +436,18 @@ def difference(path: PathLike, before: str, after: str) -> dict:
     if changed == ['dir_id'] and not comparable_context(path, a['dir_id'], b['dir_id']):
         return {'status': 'not_comparable', 'changed_dimensions': changed,
                 'reason': 'Domain identity, collector or observation scope differs.', 'changes': []}
-    return {'status': 'comparable', 'changed_dimensions': changed,
-            'changes': _finding_changes(a['findings'], b['findings'], changed)}
+    first, second = a['findings'], b['findings']
+    context = {}
+    if changed == ['dir_id']:
+        missing, unavailable = _missing_evidence(path, a['dir_id'], b['dir_id'], 'findings')
+        if missing:
+            context['missing_inputs'] = missing
+        if unavailable:
+            return {**context, 'status': 'not_comparable', 'changed_dimensions': changed,
+                    'reason': 'No shared evidence categories.', 'changes': []}
+        first, second = _shared_findings(first, second, missing)
+    return {**context, 'status': 'comparable', 'changed_dimensions': changed,
+            'changes': _finding_changes(first, second, changed)}
 
 
 def _finding_changes(first, second, changed):
@@ -476,14 +502,19 @@ def _describe(row, names):
     }
 
 
-def _scan_findings(path, revision):
+def _scan_analysis(path, revision):
     """Prefer the saved automatic analysis. Avoid mixing manual ruleset revisions."""
     runs = list_runs(path, revision)
     default = [r for r in runs if r['ruleset_id'] == DEFAULT_RULESET]
     if not default:
         return None
     selected = next((r for r in default if r['trigger'] == 'scan'), default[-1])
-    return _validated_run(path, selected['id'])['findings']
+    return _validated_run(path, selected['id'])
+
+
+def _scan_findings(path, revision):
+    run = _scan_analysis(path, revision)
+    return run['findings'] if run else None
 
 
 def overview(path, revision):
