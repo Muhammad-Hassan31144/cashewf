@@ -8,3 +8,5 @@ Cashewf is an independent project inspired by the curated list, not an upstream 
 Original Cashewf starter material is offered under GPL-3.0-only, subject to maintainer approval. Preserve existing copyright and license notices for any later imported material. Record upstream URL, commit, file paths, license and modifications before reuse. Do not assume all tools linked by the curated list share its license.
 
 Dashboard builds include React, React DOM, Scheduler and Cytoscape.js under their respective licenses. The build copies their notices to ui/assets/THIRD_PARTY_LICENSES.txt.
+
+The compiled dashboard also contains Tailwind CSS utilities. The build includes the Tailwind CSS license in ui/assets/THIRD_PARTY_LICENSES.txt.

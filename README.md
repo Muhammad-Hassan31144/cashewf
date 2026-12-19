@@ -312,3 +312,9 @@ The [permission consistency review](src/cashewf/application/controls.md) compare
 After `cashewf demo`, use its `dir_id` with `cashewf quality REVISION` and `cashewf assessments REVISION --limit 25`. These read-only JSON views also work on saved observations without a selection. The control checks all attributed permission groups in the observation. Legacy findings remain specific to the selected principals. Data quality explains eligibility. Reports exports JSON and CSV with evidence IDs. API responses above 32 MiB return an explicit error.
 
 Native payload v4 adds descriptor diagnostics and trust provenance for domain inventory, permission and supplied-trust observations. SQLite remains at v4. Older clients may reject these new payloads. Original v1–3 observations retain their historical shape and may lack diagnostic counts.
+
+### Frontend verification
+
+Tailwind CSS and @tailwindcss/vite 4.1.18 are build-only dependencies. The stylesheet imports theme and utilities alongside the existing CSS. Preflight is disabled. The dashboard supports dark and light themes and follows the reduced-motion preference. End users only need the installed wheel and a local browser.
+
+With the built wheel installed into a clean venv, run `node tests/browser/offline.mjs /absolute/path/to/venv` from the repository root using Node 22 and Chrome. Set `CHROME` to the browser executable if needed. The test starts the installed Python application with only the venv binary directory on PATH, uses a temporary synthetic workspace, and prints the local screenshot directory.

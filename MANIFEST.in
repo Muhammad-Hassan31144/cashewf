@@ -4,3 +4,5 @@ include examples/demo.json examples/membership.json examples/membership-after.js
 include web/index.html web/package.json web/package-lock.json web/vite.config.js
 recursive-include web/src *.jsx *.css
 recursive-include tests *.py
+include docs/product.md codex-working-so-far.md
+recursive-include tests/browser *.mjs
