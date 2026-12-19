@@ -684,18 +684,22 @@ def failure_context(status: str) -> dict:
         category, code, retry = 'resource', 'CSH-LIMIT-001', 'Reduce the workload and retry.'
     else:
         category, code, retry = groups.get(status, ('acquisition', 'CSH-LDAP-002', 'Check scope and connection.'))
-    return dict(code=code, phase='processing' if category == 'processing' else 'input',
+    affected = {'validation': 'Identity, scope or records', 'processing': 'Saved analysis',
+                'persistence': 'Workspace', 'authentication': 'Account verification',
+                'connection': 'Directory session', 'normalization': 'Incomplete evidence'}
+    return dict(affected=affected.get(category, 'Requested observation'), code=code, phase='processing' if category == 'processing' else 'input',
                 category=category, saved=False, recoverable=True, operation='observation',
                 retry=retry, reviews='skipped')
 
 
-def failures(path):
+def failures(path, *, offset=0, limit=-1):
     with connection(path) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_failures'").fetchone():
             return []
-        db.row_factory = sqlite3.Row
+        cursor = db.cursor()
+        cursor.row_factory = sqlite3.Row
         return [dict(row, **failure_context(row['status']), completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted')
-                     else 'unavailable') for row in db.execute(
+                     else 'unavailable') for row in cursor.execute(
             'SELECT started_at,requested_domain,requested_account,status FROM scan_failures '
-            'ORDER BY rowid DESC'
+            'ORDER BY rowid DESC LIMIT ? OFFSET ?', (limit, offset)
         )]

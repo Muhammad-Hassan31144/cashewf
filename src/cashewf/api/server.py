@@ -19,7 +19,7 @@ import webbrowser
 
 from cashewf import limits
 from cashewf.application import discovery, catalogue, quality
-from cashewf.storage.workspace import connect, failures
+from cashewf.storage.workspace import connect
 from cashewf.storage.reader import Reader
 
 ASSET = re.compile(r'/assets/[a-zA-Z0-9_.-]+')
@@ -41,13 +41,13 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         '/api/uncertainties': ('revision', 'offset', 'limit'),
         '/api/quality': ('revision',), '/api/assessments': ('revision', 'offset', 'limit'),
         '/api/evidence': ('revision', 'id'),
-        '/api/runs': ('revision',), '/api/collections': (),
-        '/api/overview': ('revision',), '/api/object': ('revision', 'id'),
+        '/api/runs': ('revision', 'offset', 'limit'), '/api/collections': ('offset', 'limit'),
+        '/api/overview': ('revision',), '/api/object': ('revision', 'id', 'membership_offset', 'finding_offset', 'limit'),
         '/api/export': ('revision', 'format'),
         '/api/objects': ('revision', 'offset', 'limit', 'q', 'type'),
         '/api/observations': ('before', 'after', 'offset', 'limit', 'kind'),
-        '/api/identities': ('run',), '/api/findings': ('run', 'origin', 'offset', 'limit', 'status'),
-        '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit', 'permissions'),
+        '/api/identities': ('run', 'offset', 'limit'), '/api/findings': ('run', 'origin', 'offset', 'limit', 'status'),
+        '/api/inspect': ('run', 'id'), '/api/graph': ('run', 'origin', 'limit', 'permissions', 'offset', 'focus', 'kind', 'q'),
         '/api/compare': ('before', 'after', 'offset', 'limit'),
     }
     if route not in allowed:
@@ -55,6 +55,12 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
     if query.keys() - set(allowed[route]):
         raise ValueError('unknown query parameter')
     params = {key: values[0] for key, values in query.items()}
+    for name in ('offset', 'limit', 'membership_offset', 'finding_offset'):
+        if name in params and (not re.fullmatch('[0-9]{1,19}', params[name]) or int(params[name]) >= 2**63):
+            raise ValueError('invalid page')
+    offset, limit = int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT))
+    if not 1 <= limit <= discovery.LIMIT:
+        raise ValueError('invalid page size')
     match route:
         case '/api/uncertainties':
             return discovery.uncertainties(workspace, _id(params.get('revision', '')),
@@ -68,13 +74,15 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
             return discovery.evidence(workspace, _id(params.get('revision', '')), _id(params.get('id', '')))
         case '/api/runs':
             revision = _id(params['revision']) if 'revision' in params else None
-            return {'items': discovery.list_runs(workspace, revision)}
+            return discovery._page(discovery.list_runs(workspace, revision), offset, limit)
         case '/api/collections':
-            return {'items': discovery.collections(workspace), 'failures': failures(workspace)}
+            return discovery.collection_page(workspace, offset, limit)
         case '/api/overview':
             return discovery.overview(workspace, _id(params.get('revision', '')))
         case '/api/object':
-            return discovery.object_detail(workspace, _id(params.get('revision', '')), params.get('id', ''))
+            return discovery.object_detail(workspace, _id(params.get('revision', '')), params.get('id', ''),
+                                           int(params.get('membership_offset', 0)),
+                                           int(params.get('finding_offset', 0)), limit)
         case '/api/export':
             if params.get('format') not in ('json', 'csv'):
                 raise ValueError('invalid export format')
@@ -91,7 +99,7 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
                 params.get('kind', 'objects'),
             )
         case '/api/identities':
-            return {'items': discovery.identities(workspace, _id(params.get('run', '')))}
+            return discovery._page(discovery.identities(workspace, _id(params.get('run', ''))), offset, limit)
         case '/api/findings':
             return discovery.findings(
                 workspace, _id(params.get('run', '')), params.get('origin'),
@@ -104,7 +112,8 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
                 raise ValueError('invalid relationship filter')
             return discovery.graph(
                 workspace, _id(params.get('run', '')), params.get('origin', ''),
-                int(params.get('limit', discovery.LIMIT)), permissions='permissions' in params,
+                limit, permissions='permissions' in params, offset=offset,
+                focus=params.get('focus', ''), query=params.get('q', ''), kind=params.get('kind', ''),
             )
         case '/api/compare':
             return discovery.compare_page(
@@ -112,6 +121,93 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
                 int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT)),
             )
     raise AssertionError('unhandled API route')
+
+
+class ResponseLimit(Exception):
+    pass
+
+
+class _Buffer:
+    """Stage a complete bounded reply before sending any headers."""
+    def __init__(self):
+        self.body = bytearray()
+
+    def write(self, value: str) -> int:
+        chunk = value.encode('utf-8')
+        if len(self.body) + len(chunk) > MAX_RESPONSE:
+            raise ResponseLimit
+        self.body.extend(chunk)
+        return len(value)
+
+
+def _validate_response(route: str, params: dict, result: dict) -> None:
+    """Check the public envelope after the service validates underlying evidence."""
+    def require(valid):
+        if not valid:
+            raise RuntimeError('invalid response contract')
+
+    def digest(value):
+        return isinstance(value, str) and IDENTIFIER.fullmatch(value)
+
+    require(type(result) is dict and 'schema_version' not in result)
+    revision = params.get('revision', [None])[0]
+    endpoint = route.removeprefix('/api/')
+    if endpoint in ('objects', 'findings', 'uncertainties', 'collections', 'runs', 'identities',
+                    'observations', 'compare', 'assessments', 'graph'):
+        key = 'edges' if endpoint == 'graph' else 'items'
+        items = result.get(key)
+        require(type(items) is list and all(type(row) is dict for row in items))
+        require(all(type(result.get(k)) is int for k in ('limit', 'offset', 'total')))
+        limit, offset, total = result['limit'], result['offset'], result['total']
+        require(0 < limit <= discovery.LIMIT and offset >= 0 and total >= 0)
+        require(len(items) == min(limit, max(0, total - offset)))
+        require(offset == int(params.get('offset', [0])[0]))
+        if 'limit' in params:
+            require(limit == int(params['limit'][0]))
+        if endpoint in ('collections', 'runs', 'assessments', 'findings', 'objects', 'identities'):
+            ids = [row.get('id') for row in items]
+            require(all(isinstance(i, str) and i for i in ids) and len(set(ids)) == len(ids))
+            if endpoint not in ('objects', 'identities'):
+                require(all(digest(i) for i in ids))
+        if endpoint in ('findings', 'assessments'):
+            require(all(row.get('evidence_ids') and all(map(digest, row['evidence_ids'])) for row in items))
+    if endpoint in ('quality', 'assessments', 'uncertainties', 'object'):
+        require(result.get('revision') == revision)
+    if endpoint in ('quality', 'assessments'):
+        require(result.get('decision') in ('ACCEPTED', 'ACCEPTED_WITH_LIMITATIONS'))
+    if endpoint == 'collections':
+        require(type(result.get('failures')) is list and type(result.get('failures_total')) is int)
+        require(all(row.get('domain_key') and row.get('coverage') for row in items))
+    elif endpoint == 'assessments':
+        require(digest(result.get('catalogue_id')) and type(result.get('modules')) is list)
+        require(all(row.get('revision') == revision and row.get('verdict') in
+                    ('satisfied', 'unsatisfied', 'unknown') for row in items))
+    elif endpoint == 'graph':
+        require(type(result.get('nodes')) is list and digest(result.get('revision')))
+        nodes = {row['id'] for row in result['nodes']}
+        require(result.get('focus') in nodes and len(nodes) <= 2 * limit + 1)
+        require(result.get('truncated') is (offset > 0 or offset + len(items) < total))
+        require(all(e.get('source') in nodes and e.get('target') in nodes and digest(e.get('evidence_id'))
+                    and e.get('kind') in ('member_of', 'permission') for e in items))
+    elif endpoint == 'evidence':
+        require(result.get('dir_id') == revision and result.get('id') == params['id'][0]
+                and type(result.get('excerpt')) is dict)
+    elif endpoint == 'inspect':
+        require(result.get('run_id') == params['run'][0] and result.get('id') == params['id'][0]
+                and result.get('evidence') and result.get('evidence_ids') == [r['id'] for r in result['evidence']])
+    elif endpoint == 'object':
+        require(result.get('id') == params['id'][0] and digest(result.get('evidence_id')))
+        for name in ('membership', 'finding'):
+            require(len(result[name+'s']) == min(result['limit'], max(0, result[name+'_total'] - result[name+'_offset'])))
+    elif endpoint == 'overview':
+        require(result.get('effective_access') == 'unknown' and type(result.get('counts')) is dict)
+    elif endpoint == 'export':
+        require(result.get('context', {}).get('revision') == revision)
+        require(result['quality']['revision'] == result['assessments']['revision'] == revision)
+        refs = {r['id'] for r in result['evidence'] if r['dir_id'] == revision}
+        require(len(refs) == len(result['evidence']) and all(map(digest, refs)))
+        for row in (*result['findings'], *result['assessments']['items']):
+            require(row['evidence_ids'] and set(row['evidence_ids']) <= refs)
 
 
 def create_server(
@@ -153,10 +249,13 @@ def create_server(
                         'context': {'status': status}}, status)
 
         def _json(self, data: dict, status: int = 200) -> None:
-            body = json.dumps(data, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
-            if status == 200 and len(body) > MAX_RESPONSE:
-                self._error(413, 'Response exceeds the 32 MiB display limit.')
-                return
+            if status != 200:
+                body = json.dumps(data).encode()
+            else:
+                output = _Buffer()
+                for chunk in json.JSONEncoder(sort_keys=True, allow_nan=False).iterencode(data):
+                    output.write(chunk)
+                body = output.body
             self._reply(body, status, 'application/json; charset=utf-8')
 
         def do_GET(self):
@@ -181,18 +280,17 @@ def create_server(
                     ):
                         self._error(401, 'Missing or invalid session token.')
                         return
-                    query = parse_qs(target.query, keep_blank_values=True, max_num_fields=5)
-                    if path in ('/api/collections', '/api/compare', '/api/observations'):
+                    query = parse_qs(target.query, keep_blank_values=True, max_num_fields=8, strict_parsing=True)
+                    if path == '/api/compare':
                         result = _dispatch(workspace, path, query)
                     else:
                         with self.server.reader.snapshot() as db:
                             result = _dispatch(db, path, query)
+                    _validate_response(path, query, result)
                     if path == '/api/export' and query.get('format') == ['csv']:
-                        body = discovery.report_csv(result).encode()
-                        if len(body) > MAX_RESPONSE:
-                            self._error(413, 'Export exceeds the 32 MiB download limit.')
-                            return
-                        self._reply(body, 200, 'text/csv; charset=utf-8')
+                        output = _Buffer()
+                        discovery.report_csv(result, sink=output)
+                        self._reply(output.body, 200, 'text/csv; charset=utf-8')
                     else:
                         self._json({'schema_version': 1, **result})
                     return
@@ -210,6 +308,8 @@ def create_server(
                     raise LookupError('unknown asset') from None
                 media_type = mimetypes.guess_type(asset.name)[0] or 'application/octet-stream'
                 self._reply(body, 200, media_type)
+            except ResponseLimit:
+                self._error(413, 'Response exceeds the 32 MiB display or download limit. No partial result was sent.')
             except limits.LimitError as exc:
                 self._error(413, f'{exc}. Reduce the workload and retry.', code='CSH-LIMIT-001',
                             phase='processing', category='resource')

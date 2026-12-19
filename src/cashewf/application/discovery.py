@@ -277,7 +277,7 @@ def _domain_context(revision: str, data: dict, correlation: str, names: dict) ->
                 domain_references=references)
 
 
-def collections(path: PathLike, revision: str | None = None) -> list[dict]:
+def collections(path: PathLike, revision: str | None = None, *, offset=0, limit=-1) -> list[dict]:
     with connection(path) as db:
         if not db.in_transaction:
             db.execute('BEGIN')
@@ -294,8 +294,8 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             "json_array_length(d.payload,'$.unresolved_permissions'), "
             "json_array_length(d.payload,'$.gpo_links'),json_array_length(d.payload,'$.gpos') "
             'FROM directory_revisions d '
-            'JOIN collection_context c ON d.id=c.dir_id WHERE (? IS NULL OR d.id=?) ORDER BY d.rowid DESC',
-            (revision, revision),
+            'JOIN collection_context c ON d.id=c.dir_id WHERE (? IS NULL OR d.id=?) ORDER BY d.rowid DESC LIMIT ? OFFSET ?',
+            (revision, revision, limit, offset),
         ).fetchall()
         counts = {row[0]: quality.recorded_decoding(db, row[0]) or {} for row in rows if row[2] == 'ldaps_base'}
     collections = []
@@ -334,6 +334,20 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             not_observed=metadata.get('not_observed'),
         ))
     return collections
+
+
+def collection_page(path, offset: int, limit: int) -> dict:
+    from cashewf.storage.workspace import failures
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        total, = db.execute('SELECT count(*) FROM directory_revisions').fetchone()
+        items = collections(db, offset=offset, limit=limit)
+        attempts = failures(db, offset=offset, limit=limit)
+        count = 0
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_failures'").fetchone():
+            count, = db.execute('SELECT count(*) FROM scan_failures').fetchone()
+        return dict(items=items, offset=offset, limit=limit, total=total, failures=attempts, failures_total=count)
 
 
 def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '', kind: str = '') -> dict:
@@ -396,15 +410,32 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
             raise ValueError('invalid page')
         result = assessment.compare(path, before, after)
         return {**result, **_page(result['items'], offset, limit)}
-    diff = compare_directory(path, before, after)
+    quality_context = []
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        for revision in (before, after):
+            verify_projection(db, revision)
+            decision = quality.read(db, revision)
+            quality_context.append(dict(revision=revision, completeness=decision['completeness'],
+                                        decision=decision['decision'], limitations=decision['reasons']))
+        diff = compare_directory(db, before, after)
     if not diff['comparable'] and not diff['visibility_only']:
         raise ValueError('different or unverified domains')
     if kind == 'objects':
-        return {**_page(diff['objects'], offset, limit), 'visibility_only': diff['visibility_only']}
+        for item in diff['objects']:
+            if item['before'] and item['after']:
+                item['unavailable_fields'] = [k for k in item['changed_fields']
+                                              if item['before'][k] is None or item['after'][k] is None]
+                item['changed_fields'] = [k for k in item['changed_fields'] if k not in item['unavailable_fields']]
+                if item['unavailable_fields'] and not item['changed_fields']:
+                    item['status'] = 'VISIBILITY_DIFFERS'
+        return {**_page(diff['objects'], offset, limit), 'visibility_only': diff['visibility_only'],
+                'quality_context': quality_context}
     if kind not in ('memberships', 'findings'):
         raise ValueError('unknown comparison')
     missing, unavailable = _missing_evidence(path, before, after, kind)
-    context = {'visibility_only': diff['visibility_only'], 'missing_inputs': missing}
+    context = {'quality_context': quality_context, 'visibility_only': diff['visibility_only'], 'missing_inputs': missing}
     if unavailable:
         return {**_page([], offset, limit), **context, 'unavailable': True}
     names = {side: {o['object_id']: o[side]['name'] for o in diff['objects'] if o[side]}
@@ -412,7 +443,7 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
     rows = []
     if kind == 'memberships':
         for edge in diff['relationships']:
-            row = {'status': edge['status']}
+            row = {key: edge[key] for key in ('status', 'before_evidence', 'after_evidence')}
             for side in names:
                 row[side] = (f"{names[side][edge['source']]} → {names[side][edge['target']]}"
                              if edge[side + '_evidence'] else None)
@@ -450,8 +481,11 @@ def identities(path: PathLike, run_id: str) -> list[dict]:
     return [{'id': result['identity'], 'name': names[result['identity']]} for result in source['results']]
 
 
-def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permissions=False) -> dict:
-    if not 1 <= limit <= LIMIT:
+def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permissions=False,
+          offset: int = 0, focus: str = '', kind: str = '', query: str = '') -> dict:
+    if not 1 <= limit <= LIMIT or not 0 <= offset < 2**63 or kind not in ('', 'member_of', 'permission'):
+        raise ValueError('invalid graph page')
+    if len(query) > 256 or '\0' in query:
         raise ValueError('invalid graph limit')
     run = _validated_run(path, run_id)
     source = _membership(path, run)
@@ -466,15 +500,25 @@ def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permi
                                   evidence_id=finding['evidence_ids'][0], permission=finding['permission'],
                                   evidence_ids=finding['evidence_ids'], status=finding['status'],
                                   effects=finding['observed_effects']))
-    truncated = len(edges) > limit
-    edges = edges[:limit]
-    node_ids = {origin}
+    names = _objects(path, run['dir_id'])
+    if focus:
+        edges = [e for e in edges if focus in (e['source'], e['target'])]
+        if not edges and focus != origin:
+            raise ValueError('object outside assessed relationships')
+    if kind:
+        edges = [e for e in edges if e['kind'] == kind]
+    if query.strip():
+        match = query.strip().casefold()
+        edges = [e for e in edges if any(match in names[k].casefold() for k in (e['source'], e['target']))]
+    total = len(edges)
+    edges = edges[offset:offset + limit]
+    node_ids = {focus or origin}
     for edge in edges:
         node_ids.update((edge['source'], edge['target']))
-    names = _objects(path, run['dir_id'])
     return {
+        'revision': run['dir_id'], 'focus': focus or origin, 'total': total, 'offset': offset, 'limit': limit,
         'nodes': [{'id': key, 'name': names[key]} for key in sorted(node_ids)],
-        'edges': edges, 'coverage': result['coverage'], 'truncated': truncated,
+        'edges': edges, 'coverage': result['coverage'], 'truncated': offset > 0 or offset + len(edges) < total,
     }
 
 
@@ -540,7 +584,7 @@ def compare_runs(path: PathLike, before: str, after: str) -> dict:
 def compare_page(path: PathLike, before: str, after: str, offset: int, limit: int) -> dict:
     result = difference(path, before, after)
     page = _page(result['changes'], offset, limit)
-    return {**result, 'changes': page['items'], 'total': page['total']}
+    return {**result, 'changes': page['items'], **page}
 
 
 def _describe(row, names):
@@ -596,30 +640,38 @@ def overview(path, revision):
             'findings': [_describe(row, names) for row in (rows or [])[:5]]}
 
 
-def object_detail(path, revision, key):
+def object_detail(path, revision, key, membership_offset=0, finding_offset=0, limit=LIMIT):
+    if not 1 <= limit <= LIMIT or not all(0 <= n < 2**63 for n in (membership_offset, finding_offset)):
+        raise ValueError('invalid detail page')
     with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        verify_projection(db, revision)
         record = db.execute(
-            'SELECT o.name,o.type,o.dn,o.sid,e.observed_at FROM ad_objects o JOIN evidence_records e '
+            'SELECT o.name,o.type,o.dn,o.sid,e.observed_at,e.id FROM ad_objects o JOIN evidence_records e '
             'ON o.dir_id=e.dir_id AND o.evidence_id=e.id WHERE o.dir_id=? AND o.object_id=?',
             (revision, key),
         ).fetchone()
         if not record:
             raise ValueError('unknown object')
-        edges = db.execute(
-            'SELECT source_id,target_id FROM relationships WHERE dir_id=? AND (source_id=? OR target_id=?) '
-            'ORDER BY source_id,target_id LIMIT ?', (revision, key, key, LIMIT + 1),
-        ).fetchall()
-    names = _objects(path, revision)
-    analysis = _scan_findings(path, revision)
+        where = ' FROM relationships WHERE dir_id=? AND (source_id=? OR target_id=?)'
+        params = (revision, key, key)
+        count, = db.execute('SELECT count(*)' + where, params).fetchone()
+        edges = db.execute('SELECT source_id,target_id,evidence_id' + where +
+                           ' ORDER BY source_id,target_id LIMIT ? OFFSET ?', (*params, limit, membership_offset)).fetchall()
+        names = _objects(db, revision)
+        analysis = _scan_findings(db, revision)
     findings = [row for row in analysis or []
                 if key in (row['origin_principal_id'], row['target_object_id'], row.get('source_object_id'))]
     return {
-        'id': key, **dict(zip(('name', 'type', 'dn', 'sid', 'observed_at'), record)),
-        'memberships': [{'source': names[a], 'target': names[b], 'related': b if a == key else a}
-                        for a, b in edges[:LIMIT]],
+        'id': key, 'revision': revision, **dict(zip(('name', 'type', 'dn', 'sid', 'observed_at', 'evidence_id'), record)),
+        'membership_total': count, 'finding_total': len(findings), 'limit': limit,
+        'membership_offset': membership_offset, 'finding_offset': finding_offset,
+        'memberships': [{'source': names[a], 'target': names[b], 'related': b if a == key else a,
+                         'evidence_id': ref} for a, b, ref in edges],
         'analysis_available': analysis is not None,
-        'findings': [_describe(row, names) for row in findings[:LIMIT]],
-        'truncated': len(edges) > LIMIT or len(findings) > LIMIT,
+        'findings': [_describe(row, names) for row in findings[finding_offset:finding_offset+limit]],
+        'truncated': count > limit or len(findings) > limit,
     }
 
 
@@ -649,12 +701,26 @@ def report(path, revision):
         items = [dict(zip(('id', 'name', 'type', 'dn', 'sid'), row)) for row in records]
     names = {item['id']: item['name'] for item in items}
     findings = _scan_findings(path, revision)
+    wanted = {key for row in [*(findings or []), *result['items']] for key in row['evidence_ids']}
+    evidence_rows = []
+    if wanted:
+        with connection(path) as db:
+            for ref, source, time, coverage, excerpt in db.execute(
+                    'SELECT id,source,observed_at,coverage,excerpt FROM evidence_records WHERE dir_id=? ORDER BY id',
+                    (revision,)):
+                if ref in wanted:
+                    if len(evidence_rows) % 512 == 0:
+                        limits.check()
+                    evidence_rows.append(dict(id=ref, dir_id=revision, source=source, observed_at=time,
+                                              coverage=coverage, excerpt=json.loads(excerpt)))
+        if len(evidence_rows) != len(wanted):
+            raise RuntimeError('incomplete report evidence')
     context['effective_access'] = 'unknown'
-    return {'context': context, 'objects': items, 'assessments': result, 'quality': quality.read(path, revision), 'analysis_available': findings is not None,
+    return {'context': context, 'objects': items, 'evidence': evidence_rows, 'assessments': result, 'quality': quality.read(path, revision), 'analysis_available': findings is not None,
             'findings': [_describe(row, names) for row in findings or []]}
 
 
-def report_csv(data):
+def report_csv(data, *, sink=None):
     def safe(value):
         if isinstance(value, list):
             value = ' | '.join(value) if all(isinstance(v, str) for v in value) else history.encode(value)
@@ -663,14 +729,17 @@ def report_csv(data):
             return "'" + value
         return value
 
-    output = io.StringIO(newline='')
+    output = io.StringIO(newline='') if sink is None else sink
     fields = ['record', 'evidence_ids', 'rule_id', 'rule_version', 'review_only', 'confidence', 'severity',
-              'control_group', 'control_verdict', 'guidance', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
+              'control_group', 'control_verdict', 'guidance', 'category_coverage', 'review_execution', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
               'principal_id', 'principal', 'source_id', 'source_object', 'target_id', 'target', 'permission', 'effects',
               'interpretation', 'limitations', 'priority_basis', 'evidence_kind', 'review_reason']
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     context = dict(data['context'], analysis_available=data['analysis_available'])
+    context['category_coverage'] = history.encode({k: v['completeness'] for k, v in data['quality']['categories'].items()})
+    context['review_execution'] = history.encode([
+        [m['rule']['id'], m['rule']['version'], m['status'], m.get('reason')] for m in data['assessments']['modules']])
     for field in ('membership_records', 'permission_records'):
         if context[field] is None:
             context[field] = 'unavailable'
@@ -693,7 +762,7 @@ def report_csv(data):
                    effects=item['values'], control_verdict=item['verdict'],
                    guidance=rule['remediation'], limitations=[rule['impact'], rule['false_positives']])
         writer.writerow({key: safe(value) for key, value in row.items()})
-    return output.getvalue()
+    return output.getvalue() if sink is None else None
 
 
 @limits.bounded
@@ -708,6 +777,10 @@ def uncertainties(path, revision, offset=0, limit=25):
         decision = quality.read(db, revision)
         items = []
         for key, entry in decision['categories'].items():
+            for field, values in entry.get('decoding', {}).items():
+                if quality.DECODE_LOSSES.intersection(values):
+                    items.append(dict(category=key, reason='decoding_gap', field=field, counts=values,
+                                      object_id=None, evidence_ids=[]))
             if entry['state'] in ('missing', 'unavailable', 'not_requested', 'malformed') or (
                     entry['rejected_records'] or entry['unavailable_records']):
                 items.append(dict(category=key, reason=entry['state'] if not (

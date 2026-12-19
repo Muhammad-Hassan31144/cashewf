@@ -109,7 +109,7 @@ def _dashboard(args) -> int:
         except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
                 ValueError, RuntimeError) as exc:
             if isinstance(exc, ValueError) and not publishing and not isinstance(exc, limits.LimitError):
-                print('CSH-INPUT-001: Check the domain, account, controller, object DNs and trust file.',
+                print('CSH-INPUT-001: No observation saved. Reviews skipped. Check the domain, account, controller, object DNs and trust file.',
                       file=sys.stderr)
                 return 2
             status = 'Save failed' if publishing else 'Collection failed'
@@ -134,6 +134,13 @@ def _dashboard(args) -> int:
             elif publishing and isinstance(exc, RuntimeError):
                 status = 'Analysis failed'
             failure = workspace.failure_context(status)
+            if status == 'Observation validation failed':
+                decision = quality.decide(data, 'ldaps_base')
+                affected = [key for key, row in decision['categories'].items()
+                            if row['state'] in ('malformed', 'missing') and
+                            (row['state'] == 'malformed' or key == 'objects')]
+                print('CSH-INPUT-001 · Check ' + (', '.join(affected) or 'identity, scope and provenance'),
+                      file=sys.stderr)
             print(f"{failure['category']} · No new observation saved. Reviews skipped. {failure['retry']}",
                   file=sys.stderr)
             try:
@@ -146,7 +153,7 @@ def _dashboard(args) -> int:
                 print('CSH-INPUT-001: Evidence limit exceeded. No new scan was saved.', file=sys.stderr)
                 return 2
             if publishing and isinstance(exc, (ValueError, RuntimeError)):
-                print(f'CSH-CORE-001: {status}. No new scan was saved.', file=sys.stderr)
+                print(f"{failure['code']}: {status}. No new scan was saved.", file=sys.stderr)
                 return 1
             raise
         print(f"Saved {len(data['objects'])} objects. {len(data['not_observed'])} requested objects "
@@ -159,8 +166,11 @@ def _dashboard(args) -> int:
                 outcome = module.get('reason') or (
                     f"{module['review_count']} flagged for review · {module['unknown_count']} unknown")
                 print(f"{module['rule']['id']} · {module['status']} · {outcome}", file=sys.stderr)
+                if module['status'] == 'failed':
+                    print(f"{module['code']} · Observation saved. Check cashewf audit before retrying assessments.",
+                          file=sys.stderr)
         except limits.LimitError as exc:
-            print(f'CSH-LIMIT-001: Observation saved. Review stopped at the {exc.resource} limit.', file=sys.stderr)
+            print(f'CSH-LIMIT-001: Observation saved. Review stopped at the {exc.resource} limit. Retry assessments after reducing the workload.', file=sys.stderr)
         except (ValueError, RuntimeError, sqlite3.Error, OSError):
             print('CSH-ANALYSIS-001: Observation saved. Configuration review unavailable. '
                   'Check the catalogue and run cashewf audit.', file=sys.stderr)
@@ -334,12 +344,13 @@ def main(argv=None) -> int:
             with closing(workspace.connect(args.workspace)):
                 pass
             if args.inventory:
-                data = read_domain(args.dc, args.domain, args.username, _password(),
-                                   include_permissions=args.permissions,
-                                   page_size=args.page_size, tls_name=args.tls_name)
+                with capture_decoding() as decoding:
+                    data = read_domain(args.dc, args.domain, args.username, _password(),
+                                       include_permissions=args.permissions,
+                                       page_size=args.page_size, tls_name=args.tls_name)
                 revision = workspace.store_revision(
                     args.workspace, workspace.validate_live(data),
-                    data['domain_guid'], 'ldaps_base')
+                    data['domain_guid'], 'ldaps_base', decoding=decoding)
                 result = {'id': revision, 'objects': data['objects'],
                           'not_observed': data['not_observed'], 'coverage': 'partial'}
             else:

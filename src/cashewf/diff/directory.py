@@ -1,8 +1,7 @@
 """Compare directory observations without inferring removals from missing data."""
 from collections import Counter
-from contextlib import closing
 import json
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connection
 
 
 def conflicts(db) -> set[str]:
@@ -36,8 +35,9 @@ def observation_context(db, revision: str, ambiguous: set[str]) -> tuple:
 
 
 def comparable_context(path, before: str, after: str) -> bool:
-    with closing(connect(path)) as db:
-        db.execute('BEGIN')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
         ambiguous = conflicts(db)
         left, right = (observation_context(db, key, ambiguous) for key in (before, after))
         return left[:2] == right[:2] and left[3:] == right[3:]
@@ -49,8 +49,9 @@ def compare_directory(path, before, after):
         objects = {r[0]: dict(zip(('fixture_id','name','type','sid','dn','evidence_id'),r[1:])) for r in db.execute('SELECT object_id,fixture_id,name,type,sid,dn,evidence_id FROM ad_objects WHERE dir_id=?',(revision,))}
         edges = {(r[0],r[1],r[2]):r[3] for r in db.execute('SELECT source_id,target_id,kind,evidence_id FROM relationships WHERE dir_id=?',(revision,))}
         return context, objects, edges
-    with closing(connect(path)) as db:
-        db.execute('BEGIN')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
         ambiguous = conflicts(db)
         a,x,e = load(db,before)
         b,y,f = load(db,after)

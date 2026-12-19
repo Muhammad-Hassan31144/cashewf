@@ -68,3 +68,53 @@ class ReviewPipeline(unittest.TestCase):
             db.execute('DROP TRIGGER evidence_records_update')
             db.execute("UPDATE evidence_records SET excerpt='{}' WHERE dir_id=?", (after,))
         self.assertEqual(self.get(route, 500)['code'], 'CSH-ANALYSIS-001')
+
+    def test_bounded_neighborhood_and_independent_detail_pages(self):
+        n = 140
+        data = dict(schema_version=3, domain='demo.invalid', collection={'coverage': 'partial'},
+                    objects=[dict(id='u', name='Subject', type='user')] + [
+                        dict(id=str(i), name=f'Group {i}', type='group') for i in range(n)],
+                    relationships=[dict(source='u', target=str(i), type='member_of') for i in range(n)],
+                    permission_records=[])
+        revision = workspace.import_payload(self.path, workspace.validate(data))
+        run = discovery.analyze(self.path, discovery.history.register(self.path, revision, ['u']))
+        origin = self.get('identities?run=' + run)['items'][0]['id']
+        route = f'graph?run={run}&origin={origin}&limit=100'
+        a, b = self.get(route), self.get(route + '&offset=100')
+        self.assertEqual((a['total'], b['total']), (n, n))
+        self.assertEqual(len({e['evidence_id'] for e in a['edges'] + b['edges']}), n)
+        self.assertTrue(a['truncated'] and b['truncated'])
+        focus = b['edges'][0]['target']
+        selected = self.get(route + '&focus=' + focus)
+        self.assertEqual(selected['edges'], b['edges'][:1])
+        self.assertEqual(self.get(route + '&q=Group+139')['total'], 1)
+        self.get(route + '&focus=unknown', 400)
+        self.get(route + '&offset=9223372036854775808', 400)
+        details = self.get(f'object?revision={revision}&id={origin}&membership_offset=100&finding_offset=125')
+        self.assertEqual((len(details['memberships']),len(details['findings'])), (40, 15))
+        self.assertEqual(details['membership_total'], n)
+        ref = details['memberships'][0]['evidence_id']
+        self.assertEqual(self.get(f'evidence?revision={revision}&id={ref}')['dir_id'], revision)
+
+    def test_paged_summaries_invalid_response_and_whole_export_limits(self):
+        a, b = [self.get(f'collections?limit=1&offset={offset}') for offset in (0, 1)]
+        self.assertEqual(a['total'], 2)
+        first, second = a['items'][0]['id'], b['items'][0]['id']
+        self.assertNotEqual(first, second)
+        self.get('collections?limit=0', 400)
+        self.get('collections?offset=1&offset=2', 400)
+        self.assertEqual(self.get('runs?limit=1')['total'], 2)
+        with patch.object(discovery, 'overview', return_value={'effective_access': 'proven'}):
+            result = self.get('overview?revision=' + first, 500)
+            self.assertNotIn('proven', str(result))
+        with patch('cashewf.api.server.MAX_RESPONSE', 200):
+            for kind in ('csv', 'json'):
+                response = self.get(f'export?revision={first}&format={kind}', 413)
+                self.assertNotIn('objects', response)
+                self.assertTrue(response['recoverable'])
+        report = self.get(f'export?revision={first}&format=json')
+        self.assertEqual({r['id'] for r in report['evidence']},
+                         {ref for i in report['assessments']['items'] for ref in i['evidence_ids']})
+        for kind in ('objects', 'memberships', 'findings'):
+            page = self.get(f'observations?before={second}&after={first}&kind={kind}')
+            self.assertEqual([row['revision'] for row in page['quality_context']], [second, first])
