@@ -2,7 +2,9 @@
 
 [Product contract](product.md) · [Completeness matrix and prioritized work](../TODO.md) · [Implementation and test record](../codex-working-so-far.md)
 
-**Verdict.** Offline browsing, scoped evidence inspection and a single review control work with synthetic data. Native completeness, independent configuration compliance, arbitrary graph exploration, historical policy replay and release-platform coverage remain unproven or incomplete. Findings below distinguish the accepted baseline from corrections made during review. No live directory was contacted. Paths below are relative to `src/cashewf` unless stated otherwise.
+**Historical baseline.** The [implementation record](../codex-working-so-far.md#gap-closure-from-2fb28e7) and [current contract](product.md) cover subsequent changes including D1 and graph verification.
+
+**Verdict at review time.** Offline browsing, scoped evidence inspection and a single review control work with synthetic data. Native completeness, independent configuration compliance, arbitrary graph exploration, historical policy replay and release-platform coverage remain unproven or incomplete. Findings below distinguish the accepted baseline from corrections made during review. No live directory was contacted. Paths below are relative to `src/cashewf` unless stated otherwise.
 
 ## I. Collection catalogue and canonical boundary
 

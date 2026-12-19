@@ -121,17 +121,32 @@ PK and unique indexes serve scoped lookup. History, input index and failure tabl
 
 Packaged JSON, UTF-8, duplicate keys prohibited, version 1 only, bounded to 64 KiB per catalogue. A collection definition has a unique category ID, name, purpose, required and optional typed fields, list limit, normalization and validation policy, dependencies and coverage expectation. The adapter binds IDs to existing response fields. No query language, paths, imports or executable expressions. Validate before acquisition. Only existing authorized modes and record shapes are supported.
 
+The `acquire` field declares which lists the existing adapter must return. The loader checks the closed Python bindings, supported types, dependencies and safety ceilings before acquisition. The adapter checks the exact returned category set and list budgets before publication. It retains control of the network operations.
+
+|Mode|Required output when enabled|
+|---|---|
+|always|objects|
+|account|relationships, unresolved_memberships, gpo_links and trusts (possibly an unrequested placeholder)|
+|permissions|permission_records and unresolved_permissions with account and permission option|
+|metadata|gpos with account and either inventory or metadata option|
+
 Canonical observation = source + versioned payload + immutable revision ID. Source distinguishes synthetic v1–3 from native payloads. Stable observed object GUIDs and synthetic namespaced UUIDs remain separate. Identity is revision + object ID. Retain original label, type, DN spelling, optional SID and UTC observation time. Compare scope DNs case-insensitively, never derive identity from names. Live account observations require domain GUID and a user object matching the collector GUID. Legacy unnamed contexts stay isolated. A domain GUID with incompatible SID evidence requires conflict review. Trust direction is evidence about a named endpoint only. An operator label cannot establish a verified forest relationship.
 
 Canonical JSON uses sorted keys, compact separators, finite values. Revision order within historical arrays is preserved for compatibility. Evidence IDs are scoped by revision and map to source, excerpt, optional time and coverage. Resolved relationships use typed object endpoints, evidence IDs and revision. Unresolved references retain the observed role and external reference separately. Never silently substitute a reachable object. Derived nested interpretation remains separate from each direct edge.
 
 Reject invalid identity, attribution, broken references, contradictory scope, unsupported schema and malformed canonical records atomically. Report affected category and rejected count when identifiable. A recoverable optional acquisition failure must carry diagnostics. Preserve usable categories with limitations. Distinguish present, malformed, missing, not requested, unavailable, unresolved and observed empty. Never guess request intent from historical omission. Explicit empty describes the supplied list only. Partial coverage, omissions or unresolved records limit interpretation. ACCEPTED requires applicable requirements met. ACCEPTED_WITH_LIMITATIONS allows browsing independently of assessment eligibility. REJECTED publishes nothing. Decisions include policy version, counts, reasons and module dependencies. See the ledger for current gaps.
 
+Quality responses separate list `state` from `completeness`. A declared complete fixture or the object list of a scoped native read with no missing requested DNs can be complete_within_scope. Native coverage overall stays partial. Truncated inventories limit even supplied empty lists. Explicit empty lists otherwise carry observed_empty, unresolved rows and known losses limit coverage, and missing information without known intent stays unknown. Unavailable and not_requested depend on the supplied diagnostics and payload version. For present native categories, field_gaps distinguishes omitted optional fields from explicit nulls. Interrupted attempts appear in failure history without an accepted revision. No percentage is derived from unknown totals. Eligibility requires present or observed_empty dependencies. Each assessment separately checks applicability and reports missing prerequisites.
+
 ## Processing contract
 
 Preserve existing immutable observed findings. Each has a run, stable fingerprint, state hash, rule, origin, target, limitations, status and same-revision evidence. Use versioned defensive controls as a separate derived view. Each JSON rule declares stable ID/version, title, description, rationale, category, object applicability, required evidence, grouping, allowed operator and expected value, severity, confidence, caveats, remediation and reference. Only reviewed operators are executable. Human guidance belongs in Markdown. Changes to meaning require a new version. No rule modifies saved runs.
 
 Determine applicability before verdict. Missing evidence → unknown, broken dependencies → unable to evaluate, observed empty or excluded category → not applicable. For applicable groups, evaluate the declared predicate deterministically. Satisfied and unsatisfied describe that predicate alone. The first control checks distinct recorded effects per principal, target and permission. Multiple effects prompt informational review only. Preserve both excerpts. Inheritance, object scope, ordering and incomplete visibility may explain the records. Never infer a vulnerability, effective access or remediation. Separate confidence in the observation from severity. Validate group identity, endpoints, evidence, uniqueness, allowed states and conclusion before output. A failed module publishes no findings and cannot invalidate unrelated modules.
+
+The approved second binding, [policy link integrity](../src/cashewf/application/controls.md#policy-link-integrity), groups by owner and case-folded reference. Missing matches, unavailable metadata and incomparable identifiers remain unknown. An invalid reference, observed non-policy target or conflicting identifiers warrant informational review. The evaluator reads recorded excerpts only. It never accesses a policy path or establishes enforcement.
+
+New automatic scan publications bind the catalogue digest to the revision in the existing immutable history. Older publications without a digest retain unknown provenance. Comparison re-evaluates both snapshots under the installed definitions. Different recorded versions, incompatible sources, conflicting domain identities, collector changes and scope changes prevent like-for-like comparison. Group comparisons use evidence content excluding capture times. Unknown evidence or a failed module can leave a result unevaluable. Absence alone cannot prove remediation.
 
 ## Output contract and navigation
 
@@ -145,11 +160,13 @@ Authenticated GET on IPv4 loopback, exact Host and Origin checks, random bearer 
 |runs, identities|optional revision → run summaries, or run → assessed identities|
 |findings, inspect|run plus optional origin/status/page, or id → list or supporting evidence|
 |assessments|revision and page → rule summaries and evidence-backed evaluations|
+|evidence|revision and id → scoped excerpt, source and coverage|
+|uncertainties|revision and page → reasons, category, object and evidence references where available|
 |graph|run, origin, optional permissions=1 and limit → nodes, typed edges, coverage, truncated|
 |observations, compare|before, after and page → observation differences by kind or run changes|
 |export|revision and format json/csv → objects, findings, provenance and limitations|
 
-Shell → domain, collector and observation selectors → Overview, Objects, Relationships, Findings, History, Compare, Data quality and Reports. Keep Overview linked to underlying evidence. Comparisons distinguish newly observed, modified, unchanged and no longer observed. Different collectors or scope imply visibility differences. Exclude missing evidence categories. No confirmed deletion from absence.
+Shell → domain, collector and observation selectors → Overview, Objects, Relationships, Findings, History, Compare, Data quality, Evidence and Reports. Keep Overview linked to underlying evidence. Comparisons distinguish newly observed, modified, unchanged and no longer observed. Different collectors or scope imply visibility differences. Exclude missing evidence categories. No confirmed deletion from absence.
 
 Use local system sans and monospace, 4px spacing scale, 6–10px radii, bordered panels, theme tokens, visible keyboard focus and textual statuses. Use labeled forms, semantic tables, inline inspectors and native disclosure controls. No hover-only help. Future modal dialogs need focus containment, Escape and focus restoration. Stack columns at narrow widths. Disable motion on request. Use a bounded Cytoscape view with a keyboard-accessible text equivalent. Solid membership and dashed permission edges identify recorded facts. Show display truncation separately. Tailwind CSS 4.1.18 and its Vite plugin are build-only, no Preflight.
 
@@ -169,7 +186,11 @@ Public diagnostics use stable code, phase, category, operation, safe message, re
 |III presentation|CSH-UI|Missing assets or expired session, rebuild or reopen|
 |All|CSH-CORE|Sanitized unexpected error or interruption, preserve prior state|
 
-Existing limits include 2 MB fixture input, 20 named scope entries, 10,000 synthetic objects, 50,000 memberships or policy links, 10,000 permission records per list and 100 assessed identities. Connect and receive timeouts are 5 seconds each. Graph and page cap 100. These do not constitute aggregate RAM or wall-clock guarantees. Track whole-operation and response budgets in the ledger.
+Existing limits include 2 MB fixture input, 20 named scope entries, 10,000 synthetic objects, 50,000 memberships or policy links, 10,000 permission records per list and 100 assessed identities. Connect and receive timeouts are 5 seconds each. Graph and page cap 100. The graph opens with 12 edges. Its display limit and truncation indicator are independent of observation coverage.
+
+[Shared budgets](../src/cashewf/limits.py) cap new canonical observations at 32 MiB and 100,000 combined rows including objects and supplemental trusts. Membership processing separately caps aggregate edges across identities at 100,000. Earlier observations remain readable without reapplying new intake budgets. Guarded operations share a 120-second monotonic deadline within nested calls and check Linux process RSS against 768 MiB. A restricted procfs falls back to peak RSS. The [10,000-object benchmark](benchmark.json) had 21,000 total rows, 1,060,721 input bytes and about 150 MiB peak RSS. The defaults allow several times that row count and RSS, align canonical size with the response limit and leave headroom above measured processing times for slower hosts. They are provisional for other topologies.
+
+These checks run at operation and transaction checkpoints. They cannot preempt a single allocation, serialization or provider call. Over-budget writes roll back. A later review failure leaves the observation intact. The CLI distinguishes a saved observation from a failed review. The API returns 413 on resource or response limits, with CSH-LIMIT-001 for operation budgets. Reduce the workload or select a smaller page and retry.
 
 ### Compatibility details for observation diagnostics
 
@@ -178,5 +199,9 @@ Existing limits include 2 MB fixture input, 20 named scope entries, 10,000 synth
 ### Review endpoints
 
 GET /api/evidence?revision=…&id=… returns a single scoped excerpt with its source, coverage and observed_at. GET /api/quality?revision=… returns policy_version, decision, categories keyed by collection ID, reasons, rejected_records and modules with requires and eligible. GET /api/assessments?revision=…&offset=0&limit=25 returns catalogue_version, revision, decision, limitations, module summaries and a page of evaluated groups. Each item has a revision-specific ID, rule_id, rule_version, group, values, applicability, verdict, review_only, confidence, severity and evidence_ids. Review groups sort first. Report JSON includes these results and data quality. CSV uses assessment rows plus observation context. Responses over 32 MiB fail with 413 after serialization.
+
+GET /api/observations?before=…&after=…&kind=assessments&offset=0&limit=25 returns comparable, incomparable or different_catalogue_versions. It includes comparison context and paged review items with before and after groups. Item states include newly_observed, persisting, changed_evidence, no_longer_observed and unevaluable. GET /api/uncertainties?revision=…&offset=0&limit=25 also includes unresolved external endpoints and category gaps without synthesizing missing objects.
+
+The server serializes reusable reads through a read-only SQLite handle. It pins a transaction before checking data_version and checks file identity and metadata around the read. Reuse is limited to one verified projection and one validated run and membership result. A different key requires verification. Detected database changes, replacement or read failure discard cached state. Cold reads still pay for verification. Comparisons and CLI reads use separate connections.
 
 Build with Node 22 and the locked dependencies. WorkspaceUI.jsx supplies shared URL/session handling, loading and error states, evidence disclosures and pagination. Existing selectors, object details, findings inspector, downloads and Cytoscape canvas remain in use. Theme and utility CSS layers are scoped to local sources. Color variables are shared with the graph. Theme switching is per open tab and writes no workspace data.
