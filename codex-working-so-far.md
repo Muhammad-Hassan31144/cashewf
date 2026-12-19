@@ -1,0 +1,38 @@
+# Cashewf reconciliation and working record
+
+[Product, diagrams, contracts and test gates](docs/product.md) govern the work. Baseline f86f6e1 on release/hardening. The maintainer superseded historical sequencing with Input → Processing → Output. Approved the permission evidence consistency review only, no migration. Approved only tailwindcss and @tailwindcss/vite 4.1.18 as direct build dependencies. Keep the native reader and scope unchanged. No deployment, publishing or client data.
+
+## Repository reconciliation at baseline
+
+Paths under src/cashewf unless qualified. Grouped files share the cited behavior. Classifications describe the baseline, independent of subsequent changes.
+
+|Component|Decision|Evidence and action|
+|---|---|---|
+|__init__, __main__, cli/__init__, auth/__init__, diagnostics, logging|RETAIN|Version, CLI delegation, Linux/Python/FK checks and allowlisted debug events work without network|
+|errors, cli/main.py|EXTEND|Parser, managed XDG launch, terminal-only prompt, failed attempts, demo and legacy commands work. Add preflight and quality/control queries|
+|auth/login.py|RETAIN|LoginResult, TLS verification, read-only bind and cleanup. Mock and synthetic TLS tests only|
+|collection/ldap.py|EXTEND|Existing scoped and inventory adapters produce versioned observations. Bind existing response contracts, disclose skipped optional records. No new acquisition scope|
+|storage/workspace.py, schema.sql|EXTEND|v4 SQLite projections, seals, migrations and rollback work. Low-level synthetic insert lacks canonical gate. Tighten validation and report decisions|
+|storage/audit.py|EXTEND|Reconstruction and FK checks exist. Reuse for processing validation|
+|identities/history.py, membership.py|RETAIN|Content addressed selections, unique analysis inputs and cycle-safe traversal|
+|diff/directory.py, diff/membership.py|EXTEND|Directory comparisons qualify visibility. Align identity conflict handling and legacy comparison boundaries|
+|application/discovery.py|REFACTOR|Shared services, evidence, reports and bounded graph work. Inline rules and counts lack quality and control contracts. Preserve saved hashes and observed finding semantics|
+|application/membership.json, examples/*.json|RETAIN|Synthetic demonstrations of older payloads and conflicting permission effects|
+|Collection policy, assessment catalogue, validation and evaluator|IMPLEMENT|No declarative definitions or separate eligibility and evaluation views|
+|api/server.py|EXTEND|Loopback token, Host/Origin, CSP, same-user reuse and query allowlists. Add structured errors and read-only review routes|
+|web/src/main.jsx|EXTEND|Reuse Workspace, Select, Result, Pager, Discovery, Inspector, Objects, History, Compare, Downloads and RelationshipGraph. Fix ambiguous trust attribution. Add quality, review and reporting navigation|
+|web/src/components/GraphCanvas.jsx|EXTEND|Cytoscape supports tap, pan and zoom. Add labels, theme and local display controls|
+|web/src/styles.css, web/index.html, web/vite.config.js, web/package*.json|EXTEND|Dark responsive styles and bundled licenses. Add incremental Tailwind utilities and theme tokens|
+|pyproject.toml, MANIFEST.in, .github/workflows/ci.yml|EXTEND|Wheel and source builds, Python matrix and install smoke exist. Include catalogues and test installed review|
+|tests/unit, tests/integration|EXTEND|103 baseline unit tests including admock, migration, failures, identity, comparison, CLI and dashboard. HTTP and TLS suites need new output coverage|
+|tests/live/check_ad.py|RETAIN|Opt-in external compatibility check, excluded from offline suite|
+|LICENSE, NOTICE, assets, .gitignore|RETAIN|GPL and attribution, local branding, exclusion of private data and generated files|
+|README.md, AGENTS.md, local dev/ notes|EXTEND|Link authoritative structure, preserve attribution and private historical decisions|
+|New schema, additional rule semantics and service dependencies|DEFER|Derived views meet the first control. No evidence justifies replacement or removal of existing modules|
+
+## Dependency-ordered TODO and evidence
+
+- [x] Define architecture, ERD, workflow, contracts and matrix. Baseline unit suite passed 103 tests.
+- [ ] I. Catalogue preflight, category validation, atomic publication and reproducible decisions.
+- [ ] II. Identity conflicts, validated evidence, versioned defensive rule and deterministic module outcomes.
+- [ ] III. Shared CLI/API, React views, themes, graph, reports and installed verification.

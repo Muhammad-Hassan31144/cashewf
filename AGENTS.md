@@ -7,3 +7,5 @@ Project discovery inspired by [unusualwork/red-team-tools](https://github.com/un
 
 ## P00 reliability addendum
 ERRORS.md, COMPATIBILITY.md and TESTING.md define mandatory reliability contracts. Foundation uses standard-library argparse and unittest; planned Typer/Rich and other dependencies remain unapproved for later phases. `cashewf doctor [--json]` and global `--debug` are implemented; interrupt exit 130. No assessment commands implemented. P00 remains open pending schema, fixture and rule approvals and hosted CI evidence.
+
+The authoritative development structure is [Input, Processing and Output](docs/product.md). See [implementation status](codex-working-so-far.md) for verification and open gates. Historical phase notes below describe earlier work.

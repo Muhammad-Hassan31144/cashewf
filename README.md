@@ -302,3 +302,7 @@ See AGENTS.md. Private specifications and memory live in `dev/` and are excluded
 ## License and attribution
 
 Original Cashewf material is GPL-3.0-only. See LICENSE and NOTICE. Third-party material retains its own license. Cashewf is an independent implementation. Project discovery was inspired by a curated list. [unusualwork/red-team-tools](https://github.com/unusualwork/red-team-tools)
+
+## Product architecture
+
+See the [three-phase contracts and acceptance tests](docs/product.md) and [implementation record](codex-working-so-far.md).

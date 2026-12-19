@@ -1,0 +1,172 @@
+# Cashewf product and acceptance contract
+
+Target architecture for the three-phase reconciliation. See [implementation ledger](../codex-working-so-far.md) for actual availability. A Linux auditor opens a private, local workspace, explicitly authorizes a bounded observation, and reviews attributable configuration evidence offline. A reviewer must be able to reproduce a conclusion and identify gaps without credentials. No external collection service, graph database, cloud, directory writes, secret fields, compromise paths or effective-access predictions.
+
+## Journeys and failure branches
+
+```mermaid
+flowchart TD
+    Launch --> Workspace{Saved observations?}
+    Workspace -->|A no| Empty[Explain authorization and secure terminal input]
+    Workspace -->|C yes| Browse[Offline domain and observation picker]
+    Empty --> B[Explicit scoped request]
+    Browse --> B
+    B --> Auth{TLS and identity verified?}
+    Auth -->|yes| Observe[Catalogue preflight and bounded observation]
+    Observe --> Gate{Usable canonical data?}
+    Auth -->|no| G[Show failed step and safe retry guidance]
+    Gate -->|no| G
+    Gate -->|yes or limited| Commit[Commit revision and provenance]
+    Commit -->|rollback| G
+    Commit --> Match{Identity evidence}
+    Match -->|D same domain| History[Compare intervals and coverage]
+    Match -->|E other collector| Visibility[Compare with visibility warning]
+    Match -->|F new or conflict| Isolate[Separate history or quarantine conflict]
+    History --> Review
+    Visibility --> Review
+    Isolate --> Review
+    Browse --> Review[H inspect modules and finding]
+    Review --> Evidence[Object and evidence within observation]
+    Review --> Report[Export context and limitations]
+    Review -->|module failure| G
+    G --> Browse
+```
+
+## Data flow and ownership
+
+```mermaid
+flowchart LR
+    CLI --> Config[Validate request and catalogues]
+    Config --> Session[Verified read-only session]
+    Session --> Records[Observations with provenance]
+    Fixture[Synthetic import] --> Records
+    Records --> Normalize --> Validate
+    Validate -->|accepted or limited| Transaction --> SQLite[(Private workspace)]
+    Validate -->|rejected| Diagnostic
+    SQLite --> Resolve[Correlate by identity]
+    Resolve --> Modules[Eligible offline assessments]
+    Modules --> Check[Validate conclusions and evidence]
+    Check --> Service[Shared application views]
+    Service --> CLIReport[CLI and reports]
+    Service --> API[Authenticated loopback API] --> React
+    Check -->|invalid| Diagnostic[Fixed error and coverage]
+```
+
+I owns request, context, normalization, quality and immutable publication. Close connections on every exit. Never retry a failed bind or reduce TLS checks. II reads committed evidence, keeps assessed principals distinct from collectors, and isolates failed assessments. III accepts only validated views, keeps selections scoped to one observation, and distinguishes empty, loading, unavailable, failed and truncated states. No new observation on reopen. A failure before commit leaves prior data intact. A failure after commit identifies the saved revision and unavailable modules.
+
+## Acceptance and test matrix
+
+Each row is a gate. Exercise the success case, missing inputs, boundary, rejection and recovery. Live compatibility requires separate authorized validation. Use fresh synthetic workspaces and loopback for repeatable integration.
+
+|Phase and journey|Success check|Boundary or failure check|
+|---|---|---|
+|I.1 B,G|Verified context, one prompt, connection closed|Bad certificate, timeout, interrupt or bad identity leaves no successful revision or secret|
+|I.2 B|Load compatible, closed JSON definitions before acquisition|Duplicate, unknown, cyclic, oversized and executable fields rejected before provider|
+|I.3 B,G|Scoped observed data carries interval and category coverage|Interrupted or over-limit cannot be complete, unavailable optional data disclosed|
+|I.4 B|Equivalent typed data projects to same IDs and evidence|Invalid GUID, malformed times or endpoints cannot silently disappear|
+|I.5 B,G|Repeatable decision and module eligibility per category|Bad provenance rejects, missing optional evidence limits, empty differs from omitted|
+|I.6 A,C,D|Fresh and populated migrations reopen with integrity and FK checks|Injected write failure and interrupt leave old history readable|
+|II.1 D,E,F|Same verified domain keeps distinct accounts and times|Same name with distinct GUIDs isolated, conflicting identity blocked, unknown stays unknown|
+|II.2 H|Each displayed edge has endpoints and evidence|Cycle bounded, duplicate invalid, unresolved stays separate|
+|II.3 H|Versioned rule metadata validates deterministically|Bad version, unknown operator or untrusted expressions never run|
+|II.4 H|Re-evaluation agrees on verdict, confidence and evidence|Missing evidence cannot pass or fail, explicit empty is separate|
+|II.5 H|Observed effects and review guidance lead to source objects|Conflicting records and partial data cannot establish access|
+|II.6 G,H|Run and evidence are validated together|Wrong revision, forged claim, duplicates and module failure never confirm a finding|
+|III.1 C,H|Local GET views agree with shared services|Wrong origin, host, token, bounds and invalid IDs fail safely|
+|III.2 A,C|Offline responsive shell and keyboard focus|Narrow viewport, hostile labels, failed requests and reduced motion|
+|III.3 A–H|Selection controls overview, history, findings, quality and export|Changing observation clears stale results, missing analysis visible|
+|III.4 H|Bounded labeled graph with text alternative and inspection|Empty, cyclic and over-limit views report display bounds separately|
+|III.5 D,E,H|Reports retain scope, evidence and caveats|Visibility or coverage differences never imply deletion or remediation|
+|III.6 A,C,G|Clean wheel, offline startup, demo, reopen, browser and audit|Missing assets, old database, supported Python and Linux matrix, separate lab gate|
+
+## Logical ERD and SQLite v4
+
+```mermaid
+erDiagram
+    DOMAIN ||--o{ OBSERVATION : attributes
+    COLLECTOR o|--o{ OBSERVATION : supplies
+    OBSERVATION ||--|| COVERAGE : qualifies
+    OBSERVATION ||--o{ OBJECT : contains
+    OBSERVATION ||--o{ EVIDENCE : anchors
+    OBJECT ||--o{ RELATIONSHIP : source
+    OBJECT o|--o{ RELATIONSHIP : target
+    EVIDENCE ||--o{ RELATIONSHIP : supports
+    OBSERVATION ||--o{ SELECTION : scopes
+    SELECTION ||--o{ RUN : assesses
+    RULESET ||--o{ RUN : configures
+    RUN ||--o{ FINDING : publishes
+    FINDING }o--|{ EVIDENCE : cites
+    OBSERVATION ||--o{ EVALUATION : supplies
+    CONTROL ||--o{ EVALUATION : defines
+    EVALUATION }o--o{ EVIDENCE : cites
+```
+
+The physical schema stays at 4. Authoritative DDL lives in [workspace.py](../src/cashewf/storage/workspace.py), [schema.sql](../src/cashewf/storage/schema.sql) and [history.py](../src/cashewf/identities/history.py). All columns below are TEXT. Parentheses mark primary keys. D means dir_id referencing directory_revisions.id.
+
+|Table|Columns and constraints|
+|---|---|
+|directory_revisions|(id), payload, domain_id, source. Canonical payload digest and embedded collector/interval/scope|
+|collection_context|(D), coverage in complete/partial/unknown|
+|revision_seals|(D). Seal after projections|
+|evidence_records|(D,id), source, excerpt, observed_at nullable, coverage|
+|ad_objects|(D,object_id), fixture_id, name, type, sid and dn nullable, evidence_id. Unique D + fixture_id, composite evidence FK|
+|relationships|(D,source_id,target_id,kind), evidence_id. Two object FKs and evidence FK include D. Only member_of is materialized|
+|identity_history|(id), kind, payload. Content addressed sets, membership runs, rulesets, analyses with findings and saved comparisons|
+|analysis_inputs|(kind,inputs), record_id unique FK to history. Inputs encode observation, selection and ruleset|
+|scan_failures|started_at, requested_domain, requested_account, status. Unverified, never domain registration|
+
+PK and unique indexes serve scoped lookup. History, input index and failure tables are created on demand. Domain and collector are logical projections. Permissions, policy links and unresolved endpoints use evidence excerpts. Quality and control evaluations are reproducible views keyed by revision and catalogue version. Preserve previous payloads and run identifiers. Update/delete triggers protect sealed data, insert triggers block additions to sealed projections. In one transaction insert revision, projections and seal, plus automatic selection and legacy analysis for a dashboard scan. Publish failures separately after rollback. Migrate v1→2→3→4 under BEGIN IMMEDIATE with integrity and FK checks before commit, restore FK enforcement after rebuild. Future DDL requires review.
+
+## Input contract
+
+Packaged JSON, UTF-8, duplicate keys prohibited, version 1 only, bounded to 64 KiB per catalogue. A collection definition has a unique category ID, name, purpose, required and optional typed fields, list limit, normalization and validation policy, dependencies and coverage expectation. The adapter binds IDs to existing response fields. No query language, paths, imports or executable expressions. Validate before acquisition. Only existing authorized modes and record shapes are supported.
+
+Canonical observation = source + versioned payload + immutable revision ID. Source distinguishes synthetic v1–3 from native payloads. Stable observed object GUIDs and synthetic namespaced UUIDs remain separate. Identity is revision + object ID. Retain original label, type, DN spelling, optional SID and UTC observation time. Compare scope DNs case-insensitively, never derive identity from names. Live account observations require domain GUID and a user object matching the collector GUID. Legacy unnamed contexts stay isolated. A domain GUID with incompatible SID evidence requires conflict review. Trust direction is evidence about a named endpoint only. An operator label cannot establish a verified forest relationship.
+
+Canonical JSON uses sorted keys, compact separators, finite values. Revision order within historical arrays is preserved for compatibility. Evidence IDs are scoped by revision and map to source, excerpt, optional time and coverage. Resolved relationships use typed object endpoints, evidence IDs and revision. Unresolved references retain the observed role and external reference separately. Never silently substitute a reachable object. Derived nested interpretation remains separate from each direct edge.
+
+Reject invalid identity, attribution, broken references, contradictory scope, unsupported schema and malformed canonical records atomically. Report affected category and rejected count when identifiable. A recoverable optional acquisition failure must carry diagnostics. Preserve usable categories with limitations. Distinguish present, malformed, missing, not requested, unavailable, unresolved and observed empty. Never guess request intent from historical omission. Explicit empty describes the supplied list only. Partial coverage, omissions or unresolved records limit interpretation. ACCEPTED requires applicable requirements met. ACCEPTED_WITH_LIMITATIONS allows browsing independently of assessment eligibility. REJECTED publishes nothing. Decisions include policy version, counts, reasons and module dependencies. See the ledger for current gaps.
+
+## Processing contract
+
+Preserve existing immutable observed findings. Each has a run, stable fingerprint, state hash, rule, origin, target, limitations, status and same-revision evidence. Use versioned defensive controls as a separate derived view. Each JSON rule declares stable ID/version, title, description, rationale, category, object applicability, required evidence, grouping, allowed operator and expected value, severity, confidence, caveats, remediation and reference. Only reviewed operators are executable. Human guidance belongs in Markdown. Changes to meaning require a new version. No rule modifies saved runs.
+
+Determine applicability before verdict. Missing evidence → unknown, broken dependencies → unable to evaluate, observed empty or excluded category → not applicable. For applicable groups, evaluate the declared predicate deterministically. Satisfied and unsatisfied describe that predicate alone. The first control checks distinct recorded effects per principal, target and permission. Multiple effects prompt informational review only. Preserve both excerpts. Inheritance, object scope, ordering and incomplete visibility may explain the records. Never infer a vulnerability, effective access or remediation. Separate confidence in the observation from severity. Validate group identity, endpoints, evidence, uniqueness, allowed states and conclusion before output. A failed module publishes no findings and cannot invalidate unrelated modules.
+
+## Output contract and navigation
+
+Authenticated GET on IPv4 loopback, exact Host and Origin checks, random bearer per launch, no-store. JSON schema_version 1, additive fields only. Opaque revision, run, evidence and finding hashes, GUID object IDs. Paged lists return items, offset, limit (1–100) and total. Invalid IDs and extra or repeated query parameters fail closed.
+
+|/api/ route|Parameters → response|
+|---|---|
+|collections|Workspace observations, domain keys, collectors, coverage, failures|
+|overview, quality|revision → object and review summary, or ingestion decision and eligibility|
+|objects, object|revision plus optional q/type and page, or id → scoped list or details|
+|runs, identities|optional revision → run summaries, or run → assessed identities|
+|findings, inspect|run plus optional origin/status/page, or id → list or supporting evidence|
+|assessments|revision and page → rule summaries and evidence-backed evaluations|
+|graph|run, origin, optional permissions=1 and limit → nodes, typed edges, coverage, truncated|
+|observations, compare|before, after and page → observation differences by kind or run changes|
+|export|revision and format json/csv → objects, findings, provenance and limitations|
+
+Shell → domain, collector and observation selectors → Overview, Objects, Relationships, Findings, History, Compare, Data quality and Reports. Keep Overview linked to underlying evidence. Comparisons distinguish newly observed, modified, unchanged and no longer observed. Different collectors or scope imply visibility differences. Exclude missing evidence categories. No confirmed deletion from absence.
+
+Use local system sans and monospace, 4px spacing scale, 6–10px radii, bordered panels, theme tokens, visible keyboard focus and textual statuses. Use labeled forms, semantic tables, inline inspectors and native disclosure controls. No hover-only help. Future modal dialogs need focus containment, Escape and focus restoration. Stack columns at narrow widths. Disable motion on request. Use a bounded Cytoscape view with a keyboard-accessible text equivalent. Solid membership and dashed permission edges identify recorded facts. Show display truncation separately. Tailwind CSS 4.1.18 and its Vite plugin are build-only, no Preflight.
+
+## Failure matrix and operating bounds
+
+Public diagnostics use stable code, phase, category, operation, safe message, recoverability and allowlisted context. Never include raw provider errors, query strings, credentials or traceback. Debug emits registered codes only. Exit 2 input, 1 runtime, 130 interrupt.
+
+|Phase / category|Code family|Response and retry|
+|---|---|---|
+|I configuration|CSH-CONFIG|Reject invalid catalogue, repair installation|
+|I authentication / connection|CSH-AUTH|Stop, close, verify input or trust, explicit retry only|
+|I acquisition|CSH-LDAP|Interrupt, limit or invalid scope stops publication. Retry with authorized scope|
+|I normalization / validation|CSH-INPUT|Reject bad canonical input, correct source. Limited optional coverage stays visible|
+|I persistence|CSH-ENV-002|Rollback, check locks, storage and permissions|
+|II processing|CSH-ANALYSIS|Withhold invalid module output, inspect audit and dependencies|
+|III API|CSH-API|400 bad input, 401/403 session or origin, 404 absent, 500 internal error|
+|III presentation|CSH-UI|Missing assets or expired session, rebuild or reopen|
+|All|CSH-CORE|Sanitized unexpected error or interruption, preserve prior state|
+
+Existing limits include 2 MB fixture input, 20 named scope entries, 10,000 synthetic objects, 50,000 memberships or policy links, 10,000 permission records per list and 100 assessed identities. Connect and receive timeouts are 5 seconds each. Graph and page cap 100. These do not constitute aggregate RAM or wall-clock guarantees. Track whole-operation and response budgets in the ledger.
