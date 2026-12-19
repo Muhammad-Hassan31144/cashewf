@@ -163,3 +163,13 @@ th { overflow-wrap: normal; }
   .history-table td { padding: 4px 0; border: 0; }
   .history-table .mobile-label { display: block; font-weight: 600; }
 }
+
+.evidence-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); margin-block: 1rem; }
+.evidence-card { border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.evidence-card h3 { font-size: 1rem; text-transform: capitalize; }
+.evidence-card details { margin-top: .75rem; }
+.badge.unknown, .badge.review-only { color: var(--warning); }
+.detail:focus { outline: 2px solid var(--accent); outline-offset: -3px; }
+.detail { scroll-margin-block: 1rem; }
+.quality-layout aside > button { margin-bottom: 1rem; }
+.review-result .actions > * { min-width: 0; overflow-wrap: anywhere; }

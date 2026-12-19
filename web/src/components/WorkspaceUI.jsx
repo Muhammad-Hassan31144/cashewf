@@ -14,6 +14,8 @@ export function useQuery(path, params = {}) {
       signal: request.signal,
     }).then(async (reply) => {
       const data = await reply.json();
+      if (data.schema_version !== 1) throw new Error('Incompatible workspace response. Reopen Cashewf.');
+      if (reply.status === 401) throw new Error('Session expired. Open the session URL printed by Cashewf.');
       if (!reply.ok) throw new Error(data.error || 'Workspace query failed.');
       setResponse({ url, data });
     }).catch((error) => {

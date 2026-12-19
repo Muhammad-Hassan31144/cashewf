@@ -136,8 +136,15 @@ try {
     }
     assert.deepEqual(failures, []);
   } else {
+    const capture = async name => {
+      await delay(120);
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), name);
+      const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      writeFileSync(join(root, name + '.png'), Buffer.from(shot.data, 'base64'));
+    };
     await call('Page.navigate', { url: await launch() });
     await text('No scans yet');
+    await capture('Empty');
     await stop();
     execFileSync('cashewf', ['demo'], options);
     await call('Page.navigate', { url: await launch() });
@@ -162,6 +169,13 @@ try {
         }
         if (view === 'Relationships') {
           await until("document.querySelectorAll('.graph canvas').length>0");
+          await until("document.querySelector('output').innerText.endsWith('%')");
+          const initialZoom = await evaluate("document.querySelector('output').innerText");
+          await click('Zoom out');
+          await until("document.querySelector('output').innerText !== " + JSON.stringify(initialZoom));
+          await evaluate("[...document.querySelectorAll('button')].find(b=>b.innerText==='Zoom in').focus()");
+          await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+          await click('Fit graph');
           await click(width === 1360 ? 'Light theme' : 'Dark theme');
           await until("document.documentElement.dataset.theme==='" + (width === 1360 ? 'light' : 'dark') + "'");
         }
@@ -250,6 +264,45 @@ try {
     await click('History', 'nav button');
     await text('Scan history · 1');
     assert.ok(!await evaluate("document.querySelector('.history-table').innerText.includes('Morgan')"));
+    await stop();
+    await call('Page.navigate', { url: await launch(join(root, 'policy.sqlite3')) });
+    await text('1 flagged for review only');
+    for (const width of [390, 1360]) {
+      await size(width);
+      if (width === 1360) await click('Light theme');
+      await click('Findings', 'nav button');
+      await text('identifier conflict');
+      await text('unresolved reference');
+      await click('Evidence · 4', 'summary');
+      await until("document.querySelectorAll('article pre').length === 4");
+      await capture(width + '-Policy');
+      await click('Inspect evidence gaps');
+      await text('No object in this scan matches');
+      await text('CN=External group');
+      await capture(width + '-Evidence');
+      await evaluate("document.querySelector('.evidence-card button').focus()");
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+      await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await until("document.activeElement.matches('.detail')");
+      await text('Observed memberships');
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await until("document.activeElement.matches('.evidence-card button')");
+      await click('Compare', 'nav button');
+      await click('Assessments', '.panel .actions button');
+      await text('newly observed');
+      await text('unevaluable');
+      await capture(width + '-Assessment-compare');
+      await click('Data quality', 'nav button');
+      await text('Scope · complete within scope');
+      await click('Inspect evidence gaps');
+      await text('CN=External group');
+    }
+    await stop();
+    const expired = new URL(await launch(join(root, 'policy.sqlite3')));
+    expired.hash = 'session=expired';
+    await call('Page.navigate', {url: expired.href});
+    await text('Session expired');
+    await until("document.querySelector('[role=alert]') !== null");
     assert.deepEqual(failures, []);
     console.log('Installed app, private workspace, offline reopen, all views and theme checks passed', root);
   }

@@ -1,7 +1,8 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import logo from '../../assets/logo.svg';
 import { session, useQuery, Result, Evidence, Pager } from './components/WorkspaceUI.jsx';
+import { AssessmentDelta, Uncertainties } from './components/ReviewEvidence.jsx';
 import './styles.css';
 
 const GraphCanvas = lazy(() => import('./components/GraphCanvas.jsx'));
@@ -32,7 +33,7 @@ function Downloads({ scan }) {
       const params = new URLSearchParams({ revision: scan.id, format });
       const reply = await fetch('/api/export?' + params, { headers: { Authorization: 'Bearer ' + session } });
       if (reply.status === 413) {
-        setMessage('Export exceeds the 32 MiB download limit.');
+        setMessage((await reply.json()).error || 'Export exceeds the download limit.');
         return;
       }
       if (!reply.ok) throw new Error();
@@ -67,7 +68,7 @@ const unavailableReview = 'Authorization review unavailable. This scan contains 
 
 const human = (value) => value.toLowerCase().replaceAll('_', ' ');
 
-function Quality({ scan }) {
+function Quality({ scan, explore }) {
   const response = useQuery('quality', { revision: scan.id });
   return <Result response={response}>{({ decision, categories, reasons, modules, policy_version }) =>
     <div className="quality-layout grid gap-4">
@@ -80,6 +81,7 @@ function Quality({ scan }) {
           <tbody>{Object.values(categories).map((row) => <tr key={row.id}>
             <td>{row.name}</td>
             <td><span className={'badge ' + row.state}>{human(row.state)}</span>
+              <small>Scope · {human(row.completeness)}</small>
               {!!row.rejected_records && <small>{row.rejected_records} malformed</small>}
               {!!row.unavailable_records && <small>{row.unavailable_records} unavailable</small>}</td>
             <td>{row.count ?? '—'}</td>
@@ -87,6 +89,7 @@ function Quality({ scan }) {
         </table>
       </section>
       <aside className="panel">
+        <button onClick={explore}>Inspect evidence gaps</button>
         <h2>Eligible reviews</h2>
         {Object.entries(modules).map(([name, module]) => <p key={name}>
           <strong className="capitalize">{name}</strong> · {module.eligible ? 'Eligible' : 'Insufficient evidence'}
@@ -101,23 +104,24 @@ function Quality({ scan }) {
   }</Result>;
 }
 
-function Assessments({ scan, compact = false, open }) {
+function Assessments({ scan, compact = false, open, explore }) {
   const [offset, setOffset] = useState(0);
   const [selected, select] = useState('');
   const response = useQuery('assessments', { revision: scan.id, offset, limit: compact ? 1 : 25 });
   return <section className="panel">
     <div className="flex items-center justify-between gap-3 flex-wrap">
       <h2>Configuration review</h2>
-      {compact && <button onClick={open}>Review evidence</button>}
+      {compact ? <button onClick={open}>Review evidence</button> : <button onClick={explore}>Inspect evidence gaps</button>}
     </div>
     <Result response={response}>{({ modules, items, total }) => <>
-      {modules.map(({ rule, status, verdict, evaluated, review_count, missing }) =>
+      {modules.map(({ rule, status, verdict, evaluated, review_count, unknown_count, reason, completeness }) =>
         <div key={rule.id} className="review">
           <strong>{rule.title}</strong> · v{rule.version}
           <p>{status === 'failed' ? 'Evaluation failed. No conclusions are available.'
-            : status === 'skipped' ? 'Skipped · ' + human(verdict) + ' · ' + missing.map(human).join(', ')
+            : status === 'skipped' ? 'Skipped · ' + human(verdict) + ' · ' + human(reason)
             : !evaluated ? 'Not applicable · no attributed groups to evaluate.'
             : evaluated + (evaluated === 1 ? ' group checked · ' : ' groups checked · ') + review_count + ' flagged for review only'}</p>
+          <small>Scope · {human(completeness)}{unknown_count > 0 && ' · ' + unknown_count + ' unknown'}</small>
           <small>{rule.impact}</small>
           {!compact && <>
             <p>{rule.description} The review includes all attributed subjects in this observation.</p>
@@ -129,16 +133,18 @@ function Assessments({ scan, compact = false, open }) {
         {selected && <ObjectDetail key={selected} scan={scan} id={selected} select={select} />}
         {items.map((item) => <article key={item.id} className="review-result">
           <div className="flex flex-wrap items-center gap-2">
-            <span className={'badge ' + (item.review_only ? 'review-only' : 'present')}>
-              {item.review_only ? 'Review only' : 'Consistent recorded effects'}
+            <strong>{modules.find(m => m.rule.id === item.rule_id).rule.title}</strong>
+            <span className={'badge ' + (item.review_only ? 'review-only' : item.verdict)}>
+              {item.review_only ? 'Review only' : item.verdict === 'unknown' ? 'Unknown' : 'Consistent evidence'}
             </span>
             <small>{item.severity} · {item.confidence} evidence</small>
           </div>
           <div className="actions">
             {Object.entries(item.group).map(([key, value]) => item.labels[key]
-              ? <button className="link" key={key} onClick={() => select(value)}>{key} · {item.labels[key]}</button>
+              ? <button className="link" key={key} onClick={() => select(value)}>{key === 'ou_id' ? 'Link owner' : key} · {item.labels[key]}</button>
               : <strong key={key}>{value}</strong>)}
-            <span>{item.values.join(' / ')}</span>
+            {item.related_object && <button className="link" onClick={() => select(item.related_object)}>Recorded target</button>}
+            <span>{item.values.map(human).join(' / ')}</span>
           </div>
           <Evidence revision={scan.id} ids={item.evidence_ids} />
         </article>)}
@@ -191,8 +197,16 @@ function Overview({ scan, browse, open }) {
 
 function ObjectDetail({ scan, id, select }) {
   const response = useQuery('object', { revision: scan.id, id });
-  return <aside className="panel">
-    <div className="actions"><h2>Object details</h2><button onClick={() => select('')}>Close</button></div>
+  const panel = useRef(null);
+  const opener = useRef(document.activeElement);
+  useEffect(() => { panel.current.focus(); }, []);
+  function dismiss() {
+    select('');
+    if (opener.current?.isConnected) opener.current.focus();
+  }
+  return <aside className="panel detail" aria-label="Object details" tabIndex={-1} ref={panel}
+    onKeyDown={event => { if (event.key === 'Escape') dismiss(); }}>
+    <div className="actions"><h2>Object details</h2><button onClick={dismiss}>Close</button></div>
     <Result response={response}>{(item) => <>
       <h3>{item.name}</h3>
       <dl>{[['Type', item.type], ['Object ID', id], ['DN', item.dn], ['SID', item.sid],
@@ -224,6 +238,7 @@ function Failures({ items }) {
         <td>{new Date(item.started_at).toLocaleString()}</td><td>{item.requested_domain}</td>
         <td>{item.requested_account}</td><td>
           {item.status === 'Observation validation failed' && <strong>Rejected · </strong>}{item.status}
+          <small>{human(item.completeness)} · No results published</small>
         </td>
       </tr>)}</tbody>
     </table>
@@ -333,7 +348,7 @@ function RelationshipGraph({ run, identities, scan }) {
     {origin && <Result response={result}>{({ edges: supplied, coverage, truncated }) => {
       const { nodes, edges, names } = displayed;
       return <>
-        <p>Coverage <strong>{coverage}</strong>{truncated && <span className="warning">Display limited to the first {limit} edges before filtering</span>}</p>
+        <p role="status">{edges.length} displayed relationships · Coverage <strong>{coverage}</strong>{truncated && <span className="warning">Display limited to the first {limit} edges before filtering</span>}</p>
         <div className="actions">
           {truncated && limit < 100 && <button onClick={() => setLimit(Math.min(100, limit + 20))}>Show more relationships</button>}
           {limit > 12 && <button onClick={() => setLimit(12)}>Collapse to 12 edges</button>}
@@ -468,12 +483,14 @@ function CompareScans({ scans, current, base }) {
         <Select label="Second scan" choices={scans} value={after}
           onChange={(id) => { setAfter(id); setOffset(0); }} />
       </div>
-      <div className="actions">{['objects', 'memberships', 'findings'].map((tab) =>
+      <div className="actions">{['objects', 'memberships', 'findings', 'assessments'].map((tab) =>
         <button key={tab} aria-pressed={kind === tab} onClick={() => { setKind(tab); setOffset(0); }}>
           {tab[0].toUpperCase() + tab.slice(1)}</button>)}</div>
       <p>Both selectors include all collecting identities for this domain. Findings compare saved observations only. Configuration reviews are separate.</p>
       <p>Absence cannot establish deletion or revocation. Time, access and coverage can differ.</p>
       {before === after ? <p>Choose two different scans.</p> :
+        kind === 'assessments' ? <Result response={response}>{data =>
+          <AssessmentDelta data={data} offset={offset} setOffset={setOffset} />}</Result> :
         <Result response={response}>{({ items, total, visibility_only, missing_inputs = [], missing_analysis }) => <>
           {visibility_only && <p className="warning">Visibility comparison only. The collecting identity, scope or assessed selection differs.</p>}
           {missing_inputs.length > 0 && <p className="warning">
@@ -557,7 +574,7 @@ function Workspace({ collections, failures }) {
       <img className="brand" src={logo} alt="" width="36" height="36" />
       <strong>Cashewf</strong>
       <nav aria-label="Workspace views">
-        {scan && ['Overview', 'Objects', 'Relationships', 'Findings', 'History', 'Compare', 'Data quality', 'Reports'].map((view) => <button key={view}
+        {scan && ['Overview', 'Objects', 'Relationships', 'Findings', 'History', 'Compare', 'Data quality', 'Evidence', 'Reports'].map((view) => <button key={view}
           aria-current={page === view ? 'page' : undefined} onClick={() => navigate(view)}>{view}</button>)}
       </nav>
       <button className="theme-switch" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
@@ -603,9 +620,10 @@ function Workspace({ collections, failures }) {
           </details>}
         </section>
         {page === 'Overview' && <Overview key={scan.id} scan={scan} open={() => navigate('Findings')} browse={(type) => navigate('Objects', type)} />}
-        {page === 'Data quality' && <Quality key={scan.id} scan={scan} />}
+        {page === 'Data quality' && <Quality key={scan.id} scan={scan} explore={() => navigate('Evidence')} />}
+        {page === 'Evidence' && <Uncertainties key={scan.id} scan={scan} Detail={ObjectDetail} />}
         {page === 'Reports' && <Reports key={scan.id} scan={scan} />}
-        {page === 'Findings' && <Assessments key={scan.id} scan={scan} />}
+        {page === 'Findings' && <Assessments key={scan.id} scan={scan} explore={() => navigate('Evidence')} />}
         {page === 'Objects' && <Objects key={scan.id} scan={scan} initialType={initialType} />}
         {page === 'History' && <ScanHistory scans={visible} select={(id) => { setSelected(id); navigate('Objects'); }}
           compare={(id) => { setSelected(scans[0].id); setIdentity(''); navigate('Compare', '', id); }} />}
