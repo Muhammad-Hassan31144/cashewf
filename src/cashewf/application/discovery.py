@@ -5,6 +5,7 @@ import io
 import hashlib
 import json
 from pathlib import Path
+from cashewf import limits
 from cashewf.application import assessment, quality
 from cashewf.storage.audit import verify_projection
 
@@ -99,6 +100,7 @@ def _permission_findings(
     return findings
 
 
+@limits.bounded
 def save_scan(path: PathLike, data: dict) -> str:
     """Publish an observation, its collecting identity and analysis together."""
     payload = validate_live(data)
@@ -110,9 +112,12 @@ def save_scan(path: PathLike, data: dict) -> str:
         db.execute('BEGIN IMMEDIATE')
         revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base')
         selection = history.register(db, revision, [data['identity_guid']])
-        return analyze(db, selection, trigger='scan')
+        run = analyze(db, selection, trigger='scan')
+        limits.check()
+        return run
 
 
+@limits.bounded
 def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET, *, trigger='manual') -> str:
     rule = _rule(path, rule_id)
     identity_set = history.load(path, 'set', selection)
@@ -125,6 +130,7 @@ def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET, *, t
         'ruleset_id': rule_id, 'trigger': trigger,
         'findings': sorted(findings, key=lambda finding: finding['fingerprint']),
     }
+    limits.check()
     return history.save_once(path, 'analysis', [revision, selection, rule_id], payload, membership=run)
 
 
@@ -561,6 +567,7 @@ def object_detail(path, revision, key):
     }
 
 
+@limits.bounded
 def report(path, revision):
     """Export only public observation fields, never authentication/session state."""
     scans = collections(path, revision)

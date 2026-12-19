@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from cashewf import limits
 from cashewf.application.catalogue import collection
 from cashewf.storage import workspace
 
@@ -54,6 +55,30 @@ def missing_inputs(categories: dict, required: list[str]) -> list[str]:
     return [key for key in required if categories[key]['state'] not in ('present', 'observed_empty')]
 
 
+def completeness(data, source, categories):
+    """Availability describes the list. Completeness describes its evidentiary scope."""
+    native = source == 'ldaps_base'
+    declared = data.get('collection', {}).get('coverage', 'unknown')
+    overall = ('partial' if native else
+               'complete_within_scope' if declared == 'complete' else declared)
+    for key, category in categories.items():
+        state = category['state']
+        if state in ('not_requested', 'unavailable', 'observed_empty'):
+            level = state
+        elif state in ('missing', 'malformed'):
+            level = 'unknown' if state == 'missing' else 'unavailable'
+        elif state == 'unresolved' or category['unavailable_records'] or category['rejected_records']:
+            level = 'partial'
+        elif native and key == 'objects' and not data.get('inventory') and not data['not_observed']:
+            level = 'complete_within_scope'
+        else:
+            level = overall
+        if native and data.get('inventory', {}).get('truncated') and state in ('present', 'observed_empty'):
+            level = 'partial'
+        category['completeness'] = level
+    return overall
+
+
 def decide(data: dict, source: str) -> dict:
     """Return a safe decision even for untrusted JSON. No raw values in errors."""
     specs = collection()
@@ -61,12 +86,16 @@ def decide(data: dict, source: str) -> dict:
     categories = {key: _category(document, spec, source) for key, spec in specs.items()}
     reasons = []
     try:
+        limits.volume(document, specs)
         if source == 'ldaps_base':
-            workspace.validate_live(data)
+            payload = workspace.validate_live(data)
         elif source == 'synthetic_fixture':
-            workspace.validate(data)
+            payload = workspace.validate(data)
         else:
             raise ValueError('invalid source')
+        limits.size(payload)
+    except limits.LimitError as error:
+        reasons.append('limit_' + error.resource.replace(' ', '_'))
     except (ValueError, TypeError, OverflowError) as error:
         # Classify only fixed validator messages. Do not expose decoder text.
         label = str(error)
@@ -82,7 +111,9 @@ def decide(data: dict, source: str) -> dict:
                 category['state'] == 'missing' and specs[key]['coverage'] == 'required'):
             reasons.append(key + '_' + category['state'])
     if reasons:
-        return dict(policy_version=1, decision='REJECTED', categories=categories, reasons=reasons,
+        for category in categories.values():
+            category['completeness'] = 'unavailable'
+        return dict(policy_version=1, completeness='unavailable', decision='REJECTED', categories=categories, reasons=reasons,
                     rejected_records=sum(c['count'] or 0 for c in categories.values()), modules={})
 
     if source == 'ldaps_base' and 'diagnostics' not in data and 'permission_records' in data:
@@ -114,11 +145,15 @@ def decide(data: dict, source: str) -> dict:
         reasons.append('permission_review_limited')
     if categories['relationships']['state'] not in ('present', 'observed_empty'):
         reasons.append('membership_review_limited')
+    overall = completeness(data, source, categories)
     modules = {}
-    for module, key in [('browse', 'objects'), ('membership', 'relationships'), ('permissions', 'permission_records')]:
+    for module, key in [('browse', 'objects'), ('membership', 'relationships'), ('permissions', 'permission_records'),
+                        ('policy_links', 'gpo_links')]:
         dependencies = [*specs[key]['depends_on'], key]
-        modules[module] = dict(requires=dependencies, eligible=not missing_inputs(categories, dependencies))
-    return dict(policy_version=1, decision='ACCEPTED_WITH_LIMITATIONS' if reasons else 'ACCEPTED',
+        missing = missing_inputs(categories, dependencies)
+        modules[module] = dict(requires=dependencies, eligible=not missing, missing=missing,
+                               completeness=categories[key]['completeness'])
+    return dict(policy_version=1, completeness=overall, decision='ACCEPTED_WITH_LIMITATIONS' if reasons else 'ACCEPTED',
                 categories=categories, reasons=reasons, rejected_records=malformed, modules=modules)
 
 

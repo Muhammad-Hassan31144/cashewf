@@ -2,6 +2,8 @@
 import json
 from importlib.resources import files
 
+from cashewf import limits
+
 MAX_BYTES = 65536
 
 
@@ -67,16 +69,23 @@ _BINDINGS = {
 }
 
 
+def ceiling(key):
+    return _BINDINGS[key][3]
+
+
 def collection(raw: bytes | None = None) -> dict[str, dict]:
     definitions = {}
     for entry in document('collection', raw):
         require(set(entry) == {'id', 'name', 'purpose', 'required', 'optional', 'max_records',
-                               'normalize', 'validate', 'depends_on', 'coverage'})
+                               'normalize', 'validate', 'depends_on', 'coverage', 'acquire'})
         key = entry['id']
         require(key in _BINDINGS and prose(entry['name']) and prose(entry['purpose']))
         normalize, validation, coverage, maximum, fields, extras = _BINDINGS[key]
         require((entry['normalize'], entry['validate'], entry['coverage']) == (normalize, validation, coverage))
         require(type(entry['max_records']) is int and 1 <= entry['max_records'] <= maximum)
+        mode = {'objects': 'always', 'permission_records': 'permissions',
+                'unresolved_permissions': 'permissions', 'gpos': 'metadata'}.get(key, 'account')
+        require(entry['acquire'] == mode)
         require(entry['depends_on'] == ([] if key in ('objects', 'trusts') else ['objects']))
         required, optional = entry['required'], entry['optional']
         require(type(required) is dict and bool(required) and type(optional) is dict)
@@ -85,6 +94,21 @@ def collection(raw: bytes | None = None) -> dict[str, dict]:
         definitions[key] = entry
     require(definitions.keys() == _BINDINGS.keys())
     return definitions
+
+
+def expected(specs, *, account, permissions=False, metadata=False, inventory=False):
+    """The current adapter's list promises, separate from historical read compatibility."""
+    enabled = {'always': True, 'account': account, 'permissions': account and permissions,
+               'metadata': account and (inventory or metadata)}
+    return {key for key, spec in specs.items() if enabled[spec['acquire']]}
+
+
+def check_output(specs, payload, **mode):
+    if set(payload).intersection(specs) != expected(specs, **mode):
+        raise CatalogueError('Acquisition did not match the declared categories.')
+    limits.volume(payload, specs)
+    limits.check()
+    return payload
 
 
 def controls(raw: bytes | None = None) -> list[dict]:

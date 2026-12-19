@@ -19,7 +19,7 @@ from cashewf.identities.membership import review
 from cashewf.identities import history
 from cashewf.diff.membership import compare
 from cashewf.diff.directory import compare_directory
-from cashewf import __version__
+from cashewf import __version__, limits
 from cashewf.diagnostics import doctor
 from cashewf.errors import ErrorCode, CashewfError
 from cashewf.logging import debug_event
@@ -107,7 +107,7 @@ def _dashboard(args) -> int:
             saved_run = discovery.save_scan(path, data)
         except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
                 ValueError, RuntimeError) as exc:
-            if isinstance(exc, ValueError) and not publishing:
+            if isinstance(exc, ValueError) and not publishing and not isinstance(exc, limits.LimitError):
                 print('CSH-INPUT-001: Check the domain, account, controller, object DNs and trust file.',
                       file=sys.stderr)
                 return 2
@@ -120,6 +120,10 @@ def _dashboard(args) -> int:
                 }.get(exc.result.code, 'Authentication unavailable')
             elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-005':
                 status = 'Access denied'
+            elif isinstance(exc, limits.LimitError):
+                status = str(exc)
+            elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-008':
+                status = 'Evidence interrupted'
             elif limit or (isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-007'):
                 status = 'Evidence limit exceeded'
             elif isinstance(exc, KeyboardInterrupt):
@@ -132,6 +136,8 @@ def _dashboard(args) -> int:
                 workspace.record_failure(path, started, args.scan_domain, args.scan_user, status)
             except (OSError, sqlite3.Error):
                 print('Could not record this attempt. Check workspace permissions and free space.', file=sys.stderr)
+            if isinstance(exc, limits.LimitError):
+                raise
             if publishing and limit:
                 print('CSH-INPUT-001: Evidence limit exceeded. No new scan was saved.', file=sys.stderr)
                 return 2
@@ -148,6 +154,8 @@ def _dashboard(args) -> int:
             for module in summary['modules']:
                 print(f"{module['rule']['id']} · {module['status']} · {module['review_count']} flagged for review",
                       file=sys.stderr)
+        except limits.LimitError as exc:
+            print(f'CSH-LIMIT-001: Observation saved. Review stopped at the {exc.resource} limit.', file=sys.stderr)
         except (ValueError, RuntimeError, sqlite3.Error, OSError):
             print('CSH-ANALYSIS-001: Observation saved. Configuration review unavailable. '
                   'Check the catalogue and run cashewf audit.', file=sys.stderr)
@@ -428,6 +436,9 @@ def main(argv=None) -> int:
     except CollectionError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
         return 2 if exc.code == ErrorCode.INPUT.value else 1
+    except limits.LimitError as exc:
+        print(f'CSH-LIMIT-001: {exc}. Reduce the workload and retry.', file=sys.stderr)
+        return 1
     except catalogue.CatalogueError:
         print('CSH-CONFIG-001: Invalid catalogue. Check the installed package.', file=sys.stderr)
         return 1

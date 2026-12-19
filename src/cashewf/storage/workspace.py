@@ -10,15 +10,17 @@ from importlib.resources import files
 from pathlib import Path
 from contextlib import closing, contextmanager
 
+from cashewf import limits
+from cashewf.application.catalogue import ceiling, collection
 from cashewf.context import controller_host, validate_domain
 
 SCHEMA_VERSION = 4
 SID = re.compile(r'S-\d+-\d+(?:-\d+)+')
 OBJECT_TYPES = ('user', 'group', 'computer', 'ou', 'container', 'gpo')
-PERMISSION_LIMIT = 10000
-RELATIONSHIP_LIMIT = 50000
-GPO_LIMIT = 10000
-GPO_LINK_LIMIT = 50000
+PERMISSION_LIMIT = ceiling('permission_records')
+RELATIONSHIP_LIMIT = ceiling('relationships')
+GPO_LIMIT = ceiling('gpos')
+GPO_LINK_LIMIT = ceiling('gpo_links')
 
 DDL = '''CREATE TABLE directory_revisions (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TRIGGER immutable_update BEFORE UPDATE ON directory_revisions BEGIN SELECT RAISE(ABORT, 'immutable'); END;
@@ -204,7 +206,7 @@ def validate(data):
         expected.add('permission_records')
     if set(data) != expected:
         raise ValueError('invalid fixture')
-    if data['domain'] != 'demo.invalid' or type(data['objects']) is not list or len(data['objects']) > 10000:
+    if data['domain'] != 'demo.invalid' or type(data['objects']) is not list or len(data['objects']) > ceiling('objects'):
         raise ValueError('invalid synthetic domain or objects')
     seen = set()
     for obj in data['objects']:
@@ -252,6 +254,7 @@ def import_payload(path, payload):
     return store_revision(path, payload, 'demo.invalid', 'synthetic_fixture')
 
 
+@limits.bounded
 def store_revision(path, payload, domain, source):
     with closing(connect(path)) as db, db:
         return insert_revision(db, payload, domain, source)
@@ -259,7 +262,10 @@ def store_revision(path, payload, domain, source):
 
 def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: str) -> str:
     from cashewf.application.quality import decide
+    limits.size(payload)
     data = json.loads(payload)
+    if isinstance(data, dict):
+        limits.volume(data, collection())
     decision = decide(data, source)
     if (decision['decision'] == 'REJECTED' or data.get('domain_guid', data['domain']) != domain
             or json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False) != payload):
@@ -270,11 +276,12 @@ def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: s
         'ON CONFLICT(id) DO NOTHING', (key, payload, domain, source))
     if cursor.rowcount:
         project_revision(db, key, payload, source)
+    limits.check()
     return key
 
 
 def validate_trusts(trusts: list) -> None:
-    if not isinstance(trusts, list) or len(trusts) > 100:
+    if not isinstance(trusts, list) or len(trusts) > ceiling('trusts'):
         raise ValueError('invalid trust evidence')
     for trust in trusts:
         if (not isinstance(trust, dict) or set(trust) not in (
@@ -659,7 +666,8 @@ def failures(path):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_failures'").fetchone():
             return []
         db.row_factory = sqlite3.Row
-        return [dict(row) for row in db.execute(
+        return [dict(row, completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted')
+                     else 'unavailable') for row in db.execute(
             'SELECT started_at,requested_domain,requested_account,status FROM scan_failures '
             'ORDER BY rowid DESC'
         )]

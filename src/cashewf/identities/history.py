@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
+from cashewf import limits
 from cashewf.storage.workspace import connection
 from cashewf.identities.membership import review
 
@@ -151,7 +152,15 @@ def edit(path: str | Path, key: str, action: str, identity: str) -> str:
 
 
 def prepare_membership(path: str | Path, key: str, selection: dict) -> dict:
-    results = [review(path, selection['revision'], identity) for identity in selection['identities']]
+    results = []
+    edges = 0
+    for identity in selection['identities']:
+        result = review(path, selection['revision'], identity)
+        edges += len(result['observed_edges'])
+        if edges > limits.MAX_EVIDENCE:
+            raise limits.LimitError('aggregate membership results')
+        limits.check()
+        results.append(result)
     return {'identity_set': key, 'engine': 'membership-v1', 'results': results}
 
 

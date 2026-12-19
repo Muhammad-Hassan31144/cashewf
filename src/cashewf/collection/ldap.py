@@ -10,7 +10,8 @@ import struct
 from typing import Any
 from uuid import UUID
 
-from cashewf.application.catalogue import collection
+from cashewf import limits
+from cashewf.application.catalogue import check_output, collection
 from cashewf.auth.login import AuthenticationError, authenticated_connection
 from cashewf.context import controller_host as _controller_host, validate_domain
 from cashewf.storage import workspace
@@ -222,17 +223,20 @@ def _decode_dns(values: list[bytes]) -> list[str]:
     for value in values:
         try:
             result.append(value.decode('utf-8'))
-        except UnicodeDecodeError:
-            continue
+        except (UnicodeDecodeError, AttributeError):
+            raise CollectionError('CSH-LDAP-008', 'Malformed membership evidence. No scan was saved.') from None
     return result
 
 
 def _parse_gplink(value: bytes) -> list[str]:
     try:
         text = value.decode('utf-8')
-    except UnicodeDecodeError:
-        return []
-    return [match.group(1) for match in GPLINK.finditer(text)]
+    except (UnicodeDecodeError, AttributeError):
+        raise CollectionError('CSH-LDAP-008', 'Malformed policy link evidence. No scan was saved.') from None
+    links = [match.group(1) for match in GPLINK.finditer(text)]
+    if text.strip() and (not links or text.count('[') != len(links)):
+        raise CollectionError('CSH-LDAP-008', 'Incomplete policy link evidence. No scan was saved.')
+    return links
 
 
 def _ranged_page(raw: dict, attribute: str) -> tuple[list, int | None]:
@@ -261,8 +265,12 @@ def _ranged_values(
         entry = _read(connection, dn,
                       base + [f'{attribute};range={next_start}-*'], controls=controls)
         if entry is None:
-            break
-        more, following = _ranged_page(_raw(entry), attribute)
+            raise CollectionError('CSH-LDAP-008', 'Membership evidence interrupted. No scan was saved.')
+        continuation = _raw(entry)
+        if not any(k.startswith(f'{attribute.casefold()};range={next_start}-') for k in continuation):
+            raise CollectionError('CSH-LDAP-008', 'Membership evidence interrupted. No scan was saved.')
+        more, following = _ranged_page(continuation, attribute)
+        limits.check()
         if following is not None and following <= next_start:
             raise CollectionError('CSH-LDAP-003', 'Unexpected directory response.')
         values.extend(more)
@@ -502,9 +510,14 @@ def _paged_search(
                        if isinstance(item, dict) and item.get('type') == 'searchResEntry')
         pages += 1
         try:
-            cookie = (result['controls'][PAGED]['value']['cookie'] or None)
+            cookie = result['controls'][PAGED]['value']['cookie']
         except (KeyError, TypeError):
-            cookie = None
+            raise CollectionError('CSH-LDAP-008', 'Paging evidence interrupted. No scan was saved.') from None
+        if not isinstance(cookie, bytes):
+            raise CollectionError('CSH-LDAP-008', 'Invalid paging evidence. No scan was saved.')
+        limits.check()
+        if len(entries) > limits.MAX_EVIDENCE:
+            raise limits.LimitError('aggregate evidence')
         if not cookie:
             return entries, pages
         if pages >= 1000:
@@ -537,13 +550,14 @@ def _trusts(connection: Any, base: str) -> list[dict]:
     return sorted(trusts, key=lambda item: (item['target'].casefold(), item['direction']))
 
 
+@limits.bounded
 def read_observations(
     host: str, domain: str, principal: str, password: str,
     object_dns: list[str], *, account_scan: bool = False, include_permissions: bool = False,
     include_gpos: bool = False, provider: Callable[[], Any] | None = None,
     clock: Callable[[], str] = _now, tls_name: str | None = None,
 ) -> dict:
-    collection()
+    specs = collection()
     diagnostic = dict(trust_source='not_requested', malformed=0, unavailable=0)
     base, selected = _scope(host, domain, object_dns, account_scan=account_scan)
     if not account_scan and (include_permissions or include_gpos):
@@ -687,21 +701,23 @@ def read_observations(
             payload.update(schema_version=4, diagnostics=diagnostic)
             payload['permission_records'] = permissions
             payload['unresolved_permissions'] = unresolved_permissions
-        return payload
-    return {
+        return check_output(specs, payload, account=True, permissions=include_permissions, metadata=include_gpos)
+    payload = {
         'schema_version': 1, 'domain': domain.casefold(),
         'controller': host.casefold(), 'started_at': started_at, 'ended_at': clock(),
         'scope': selected, 'not_observed': missing, 'objects': records,
     }
+    return check_output(specs, payload, account=False)
 
 
+@limits.bounded
 def read_domain(
     host: str, domain: str, principal: str, password: str, *, include_permissions: bool = False,
     page_size: int = 500, provider: Callable[[], Any] | None = None,
     clock: Callable[[], str] = _now, tls_name: str | None = None,
 ) -> dict:
     """Read a paged inventory of the selected domain, with memberships and trusts."""
-    collection()
+    specs = collection()
     diagnostic = dict(trust_source='directory', malformed=0, unavailable=0)
     if not 1 <= page_size <= 2000:
         raise ValueError('invalid page size')
@@ -840,7 +856,7 @@ def read_domain(
         permissions, unresolved_permissions = _permission_evidence(records, sds, principals, diagnostic)
         payload['permission_records'] = permissions
         payload['unresolved_permissions'] = unresolved_permissions
-    return payload
+    return check_output(specs, payload, account=True, inventory=True, permissions=include_permissions)
 
 
 def scan(

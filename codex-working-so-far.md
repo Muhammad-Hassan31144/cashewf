@@ -96,3 +96,7 @@ Use `git diff --name-status 83b4b7a HEAD` for this review and `git diff --name-s
 - `env PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/integration -v`
 - `npm run build --prefix web`
 - `git diff --check`
+
+## Gap closure from 2fb28e7
+
+**I.2b, I.3a–b, I.4b, I.5a–b.** Collection entries declare existing acquisition modes. Check the returned category set and per-list caps against the validated catalogue. Keep legacy reads separate from new output requirements. Missing continuation evidence and malformed membership or policy link bytes stop publication. Reconstruct category completeness from immutable observations, separately from availability. Store interrupted attempts separately. Added aggregate volume, transaction checkpoint and process guards. All 135 unit tests passed including four new mode, failure, completeness and rollback cases. Field-level legacy intent remains unknown.
