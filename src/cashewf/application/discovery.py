@@ -260,11 +260,33 @@ def export_run(path: PathLike, run_id: str) -> dict:
     return {'id': run_id, **run, 'ruleset': _rule(path, run['ruleset_id']), 'evidence': records}
 
 
+def _domain_context(revision: str, data: dict, correlation: str, names: dict) -> dict:
+    """Report named references verbatim. The trust contract has no endpoint GUID."""
+    identity = ('conflicting' if correlation.startswith('conflict:') else
+                'synthetic' if correlation.startswith('synthetic:') else
+                'unverified' if correlation.startswith('unverified:') else 'verified')
+    references = []
+    source = data.get('diagnostics', {}).get('trust_source', 'unknown')
+    for field, provenance in [('trusts', source), ('supplied_trusts', 'operator')]:
+        for index, row in enumerate(data.get(field, [])):
+            references.append(dict(**row, source=provenance, resolution='unresolved',
+                                   revision=revision, field=field, index=index))
+    return dict(identity_status=identity,
+                name_collision=len(names.get(data.get('domain', '').casefold(), set())) > 1,
+                relationship_status='unresolved' if references else 'unknown',
+                domain_references=references)
+
+
 def collections(path: PathLike, revision: str | None = None) -> list[dict]:
     with connection(path) as db:
         if not db.in_transaction:
             db.execute('BEGIN')
         ambiguous = conflicts(db)
+        names = {}
+        for label, guid in db.execute(
+                "SELECT DISTINCT json_extract(payload,'$.domain'),domain_id FROM directory_revisions "
+                "WHERE source='ldaps_base' AND json_extract(payload,'$.domain_guid') IS NOT NULL"):
+            names.setdefault(label.casefold(), set()).add(guid)
         rows = db.execute(
             "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END, "
             "json_array_length(d.payload,'$.relationships'),json_array_length(d.payload,'$.permission_records'), "
@@ -275,18 +297,25 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             'JOIN collection_context c ON d.id=c.dir_id WHERE (? IS NULL OR d.id=?) ORDER BY d.rowid DESC',
             (revision, revision),
         ).fetchall()
+        counts = {row[0]: quality.recorded_decoding(db, row[0]) or {} for row in rows if row[2] == 'ldaps_base'}
     collections = []
     for (key, domain, source, coverage, payload, memberships, permissions,
          unresolved_memberships, unresolved_permissions, gpo_links, gpos) in rows:
         metadata = json.loads(payload) if source == 'ldaps_base' else {}
+        if payload and (hashlib.sha256(payload.encode()).hexdigest() != key or
+                        metadata.get('domain_guid', metadata['domain']) != domain):
+            raise RuntimeError('invalid domain provenance')
+        gaps = sorted(category for category, fields in counts.get(key, {}).items()
+                      if any(set(values) & quality.DECODE_LOSSES for values in fields.values()))
         identity = metadata.get('identity_guid')
         diagnostic = metadata.get('diagnostics', {})
-        partial = (metadata.get('not_observed') or metadata.get('inventory', {}).get('truncated')
+        partial = (gaps or metadata.get('not_observed') or metadata.get('inventory', {}).get('truncated')
                    or diagnostic.get('malformed') or diagnostic.get('unavailable'))
         correlation = domain_key(key, domain, source, metadata, ambiguous)
         name = next((obj['name'] for obj in metadata.get('objects', []) if obj['id'] == identity), None)
         collections.append(dict(
             # An omitted input is unknown. Zero means an explicitly empty list.
+            **_domain_context(key, metadata, correlation, names), decode_gaps=gaps,
             membership_records=memberships, permission_records=permissions,
             unresolved_memberships=unresolved_memberships,
             unresolved_permissions=unresolved_permissions,
@@ -296,7 +325,7 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             domain_guid=metadata.get('domain_guid'), identity_conflict=correlation.startswith('conflict:'),
             identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
             domain_sid=metadata.get('domain_sid'),
-            permission_gaps=bool(diagnostic.get('malformed') or diagnostic.get('unavailable')),
+            permission_gaps=bool('permission_records' in gaps or diagnostic.get('malformed') or diagnostic.get('unavailable')),
             trust_source=diagnostic.get('trust_source', 'unknown'),
             supplied_trusts=metadata.get('supplied_trusts'),
             trusts=metadata.get('trusts') if 'trusts' in metadata else None,
@@ -350,7 +379,7 @@ def _missing_evidence(path, before, after, kind):
     if kind == 'findings':
         required['permissions'] = 'permission_records'
     missing = [label for label, field in required.items() if any(
-        s[field] is None or (label == 'permissions' and s['permission_gaps']) for s in scans)]
+        s[field] is None or (label == 'memberships' and 'relationships' in s['decode_gaps']) or (label == 'permissions' and s['permission_gaps']) for s in scans)]
     return missing, len(missing) == len(required)
 
 
@@ -523,6 +552,11 @@ def _describe(row, names):
         'evidence_ids': row['evidence_ids'], 'rule_id': row['rule_id'],
         'effective_access': 'unknown',
         'summary': row['summary'], 'status': row['status'], 'principal': names[origin],
+        'priority_basis': ('Target explicitly marked critical by the selected ruleset'
+                           if row['critical_asset'] else 'No critical designation in the selected ruleset'),
+        'evidence_kind': 'derived_membership' if source != origin else 'observed',
+        'review_reason': ('Recorded effects disagree. Verify scope, ordering and exceptions with the owner.'
+                          if row['status'] == 'unknown' else 'Verify the recorded relationship against intended scope.'),
         'source': names[source], 'target': names[target], 'permission': row.get('permission'),
         'effects': row.get('observed_effects', []), 'limitations': row['limitations'],
         'interpretation': 'Nested membership inferred from observed edges' if source != origin
@@ -598,12 +632,13 @@ def report(path, revision):
     scan = scans[0]
     context = {field: scan[field] for field in (
         'domain_id', 'identity_name', 'identity_guid', 'started_at', 'ended_at', 'source', 'status', 'coverage',
-        'membership_records', 'permission_records',
+        'membership_records', 'permission_records', 'domain_sid', 'forest_root', 'trust_source',
+        'identity_status', 'name_collision', 'relationship_status', 'domain_references',
     )}
     context.update(revision=revision, domain_guid=scan['domain_guid'], identity_conflict=scan['identity_conflict'],
                    scope=scan['scope'], not_observed=scan['not_observed'])
     result = assessment.evaluate(path, revision)
-    context.update(ingestion=result['decision'], quality_limits=result['limitations'],
+    context.update(catalogue_version=result['catalogue_version'], ingestion=result['decision'], quality_limits=result['limitations'],
                    completeness=result['completeness'], catalogue_id=result['catalogue_id'],
                    recorded_catalogue_id=result['recorded_catalogue_id'],
                    control_status=[m['rule']['id'] + ' ' + m['verdict'] for m in result['modules']])
@@ -622,7 +657,7 @@ def report(path, revision):
 def report_csv(data):
     def safe(value):
         if isinstance(value, list):
-            value = ' | '.join(value)
+            value = ' | '.join(value) if all(isinstance(v, str) for v in value) else history.encode(value)
         if isinstance(value, str) and (value.lstrip().startswith(('=', '+', '-', '@'))
                                       or value.startswith(('\t', '\r', '\n'))):
             return "'" + value
@@ -632,7 +667,7 @@ def report_csv(data):
     fields = ['record', 'evidence_ids', 'rule_id', 'rule_version', 'review_only', 'confidence', 'severity',
               'control_group', 'control_verdict', 'guidance', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
               'principal_id', 'principal', 'source_id', 'source_object', 'target_id', 'target', 'permission', 'effects',
-              'interpretation', 'limitations']
+              'interpretation', 'limitations', 'priority_basis', 'evidence_kind', 'review_reason']
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     context = dict(data['context'], analysis_available=data['analysis_available'])

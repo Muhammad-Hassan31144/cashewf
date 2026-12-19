@@ -264,7 +264,7 @@ def evaluate(path: str | Path, revision: str) -> dict:
                 results = _execute(rule, revision, rows)
             except limits.LimitError:
                 raise
-            except (EvaluationError, ValueError, LookupError, TypeError, RuntimeError):
+            except (ValueError, LookupError, TypeError, RuntimeError, ArithmeticError, AttributeError):
                 summary.update(status='failed', verdict='unable_to_evaluate', code='CSH-ANALYSIS-001',
                                reason='The module could not validate its evidence or results.')
                 continue
@@ -335,7 +335,8 @@ def compare(path, before, after):
             elif not old or not new:
                 absent = first if not old else second
                 gaps = set(absent['limitations'])
-                incomplete = gaps.intersection({'inventory_truncated', 'requested_objects_missing'})
+                incomplete = gaps.intersection({'inventory_truncated', 'requested_objects_missing',
+                                                sources[key[0]] + '_decode_gaps'})
                 if sources[key[0]] == 'permission_records':
                     incomplete |= gaps.intersection({'malformed_descriptors', 'unavailable_descriptors',
                                                      'unresolved_permissions_unresolved'})

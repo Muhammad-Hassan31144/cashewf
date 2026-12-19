@@ -189,3 +189,37 @@ The raw file also records an intermediate wheel for reproducibility. Three obser
 |Analysis and views|1–100 selected principals. List pages 1–100, nonnegative offset, object query ≤256 characters. UI pages 25. Summary preview five. Object detail up to 100 per section with a truncation flag. Invalid bounds rejected|
 |Graph|First 12 edges, expand by 20 to 100 and collapse to 12. Explicit warning before filtering. Limit affects display only. Zero matches among displayed rows gives no assurance about remaining edges|
 |HTTP and reports|Loopback HTTP handler socket timeout 10 seconds, at most five query fields, JSON and CSV ≤32 MiB after serialization or HTTP 413. Full result construction can consume memory first. No streaming or equivalent global CLI output ceiling|
+
+## D2–D5 maintainer decision details
+
+The [original candidate table](#proposed-controls-for-maintainer-review-only) above contains the exact existing definitions. D2–D5 are proposal IDs. They have no executable rule ID, approved thresholds, severity, confidence or full evaluation algorithm. The following details are **proposed for review only**. No entry is enabled. For each proposal, invalid or contradictory inputs that prevent attribution yield unable to evaluate. Missing prerequisites yield unknown. Review means owner review only, with no claim of vulnerability or effective access.
+
+### D2 Trust provenance reconciliation — identify conflicting reports
+
+- Require v4 directory and supplied lists, matching verified observation context, an independently verified, unambiguous target identity and comparable direction conventions. A DNS label cannot meet that requirement.
+- For each eligible target and source pair at a comparable time, normalize both directions to the same reporting perspective. A single identical known direction on each side satisfies the predicate. Distinct known directions warrant review. Unknown direction, missing side or unresolved target stays unknown. Multiple incompatible directions within one side prevent evaluation. No trust scope means not applicable.
+- Proposed informational severity and direct confidence in the discrepancy only. Aliases, timing, replication and opposite perspectives can explain it. Verify source, time and direction with both owners. Correct stale inventory or document uncertainty.
+- Test identical directions, known opposing directions, reverse reporting perspectives, same labels with different IDs, missing source, aliases, conflicting duplicates and incompatible timestamps. Recommend deferral until endpoint identity and time comparability are established. Keep attributed lists separately visible meanwhile.
+
+### D3 Observation freshness — prevent reliance on stale configuration reviews
+
+- Require a time-bound report purpose, UTC observation end, fixed UTC evaluation time and approved nonnegative maximum age for that purpose. No default age. Outside a time-bound review the control is not applicable.
+- Compare evaluation time minus observation end to the maximum age. Equality or less satisfies the predicate, greater prompts review. Future observation end or invalid time prevents evaluation. Missing policy or timestamp stays unknown. Record the exact inputs and any documented exception alongside the result.
+- Proposed informational severity and derived confidence. Clock offsets, planned change windows and historical investigations matter. Show the interval and exception. Request appropriately current evidence when needed.
+- Test just below, exactly at and just above the cutoff, historical purpose, missing policy, clock reversal and repeat evaluation at fixed time. Recommend keeping the existing timestamps until report purposes and maximum ages are approved. A clock-dependent default would break reproducibility.
+
+### D4 Permission exception governance — check alignment to owner-approved configuration
+
+- Require a verified principal, resource, permission, effect, exact scope, applicable owner policy, reference time and a complete authoritative exception register with validity dates. Only evaluate records explicitly subject to exception requirements.
+- An exact owner-approved match in force at the reference time satisfies the predicate. Propose inclusive start and exclusive expiry. A missing or expired match in a complete in-scope register warrants review. Absent, incomplete or stale register, uncertain inheritance or missing scope stays unknown. Conflicting applicable decisions prevent evaluation.
+- Proposed informational severity and derived confidence restricted to register alignment. Delegated roles, inherited rights and legitimate exceptions can explain a mismatch. Ask the owner to reconcile evidence and documentation. A permission label alone justifies no change.
+- Test exact match, start and expiry boundaries, wrong scope, absent register, incomplete scope, contradictory decisions and out-of-policy records. Recommend deferral. Adding a register requires separate data-contract approval. Retain evidence inspection without claiming compliance.
+
+### D5 Descriptor evidence sufficiency — qualify permission review coverage
+
+- Require permission request evidence, v4 malformed and unavailable counts, and a documented coverage criterion. Outside requested permission review the control is not applicable. A missing request indicator, count or policy stays unknown.
+- Proposed criterion uses two approved nonnegative absolute maxima. Both observed counts at or below their respective maxima satisfy this count check only. Either above its maximum warrants coverage review. Negative, inconsistent or noninteger counts prevent evaluation. An unmeasured required exclusion stays unknown. No denominator or percentage is assumed.
+- Proposed informational severity and direct confidence in recorded counts. Unsupported descriptors, partial scope and expected read restrictions can explain losses. Explain exclusions and record a scope exception or obtain verified evidence through the approved process.
+- Test both boundaries independently, both exceeded, no request, missing or invalid diagnostics, unsupported-only evidence and valid partial data. Recommend keeping the existing quality reasons unless a separate compliance threshold is required. Absolute count checks do not establish complete descriptor visibility.
+
+Approving any proposal would add a versioned binding and change the installed catalogue digest. Replaying historical observations must disclose missing inputs and version differences. No migration, additional collection, new dependency or external policy source is included in these proposals.

@@ -84,6 +84,7 @@ def completeness(data, source, categories):
     return overall
 
 
+DECODE_LOSSES = {'malformed', 'unsupported', 'partially_decoded', 'unavailable'}
 DECODE_STATES = {'decoded', 'not_requested', 'not_returned', 'unavailable', 'malformed',
                  'unsupported', 'partially_decoded', 'observed_empty'}
 
@@ -100,8 +101,7 @@ def _apply_decoding(specs, categories, counts, reasons):
                 raise ValueError('invalid diagnostic totals')
         entry = categories[key]
         entry['decoding'] = fields
-        losses = {state for values in fields.values() for state in values} & {
-            'malformed', 'unsupported', 'partially_decoded', 'unavailable'}
+        losses = {state for values in fields.values() for state in values} & DECODE_LOSSES
         if losses:
             reasons.append(key + '_decode_gaps')
             entry['completeness'] = 'partial'
