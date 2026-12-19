@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 
+from cashewf import limits
 from cashewf.application import catalogue, quality
 from cashewf.identities.history import encode
 from cashewf.storage import workspace
@@ -56,9 +57,88 @@ def _check_permission_rows(db: sqlite3.Connection, revision: str, rows: list[dic
         raise EvaluationError('unknown evidence')
 
 
-SOURCE_CHECKS: dict[str, Callable] = {'permission_records': _check_permission_rows}
-SOURCES: dict[str, Callable] = {'permission_records': permission_rows}
-OPERATORS: dict[str, Callable] = {'max_distinct': lambda values, expected: len(set(values)) <= expected}
+def _reference_state(dn, target, metadata, requested):
+    # Avoid pretending to be a DN parser. Unfamiliar syntax stays unresolved.
+    if not dn.strip() or '=' not in dn or '\x00' in dn:
+        return 'invalid_reference'
+    if target is None:
+        return 'unresolved_reference'
+    if target['type'] != 'gpo':
+        return 'target_type_conflict'
+    if metadata is None:
+        return 'metadata_missing' if requested else 'metadata_unavailable'
+    rdn = dn.partition(',')[0]
+    policy_id = metadata['policy_guid'].casefold()
+    if not rdn.startswith('cn={') or not rdn.endswith('}') or not policy_id.strip('{}'):
+        return 'identifier_unknown'
+    if rdn[3:].strip('{}') != policy_id.strip('{}'):
+        return 'identifier_conflict'
+    return 'consistent'
+
+
+def policy_rows(db, revision):
+    """Project recorded links only. The index never resolves external names."""
+    by_id, by_dn, links, metadata = {}, {}, [], {}
+    for ref, raw in db.execute(
+            'SELECT id,excerpt FROM evidence_records WHERE dir_id=? ORDER BY id', (revision,)):
+        item = json.loads(raw)
+        if 'dn' in item:
+            by_id[item['id']] = (ref, item)
+            by_dn[item['dn'].casefold()] = (ref, item)
+        elif 'gpo_dn' in item:
+            links.append((ref, item))
+        elif 'policy_guid' in item:
+            metadata[item['id']] = (ref, item)
+    supplied, = db.execute("SELECT json_type(payload,'$.gpos') FROM directory_revisions WHERE id=?",
+                           (revision,)).fetchone()
+    rows = []
+    for ref, link in links:
+        owner_ref, owner = by_id[link['ou_id']]
+        dn = link['gpo_dn'].casefold()
+        target_ref, target = by_dn.get(dn, (None, None))
+        meta_ref, meta = metadata.get(target['id'], (None, None)) if target else (None, None)
+        state = _reference_state(dn, target, meta, supplied == 'array')
+        rows.append(dict(ou_id=owner['id'], category=owner['type'], gpo_dn=dn,
+                         reference_state=state, labels={'ou_id': owner['name']}, evidence_id=ref,
+                         supporting=[key for key in (owner_ref, target_ref, meta_ref) if key],
+                         related=target['id'] if target else None))
+    return rows
+
+
+def _check_policy_rows(db, revision, rows):
+    # Rebind independently to sealed excerpts, including all supplemental IDs.
+    if rows != policy_rows(db, revision):
+        raise EvaluationError('inconsistent link attribution')
+
+
+def _reference_consistency(values, expected):
+    if len(values) != 1:
+        raise EvaluationError('ambiguous link')
+    if values[0] == expected:
+        return True
+    if values[0] in ('invalid_reference', 'target_type_conflict', 'identifier_conflict'):
+        return False
+    return None
+
+
+def _refs(records):
+    return sorted(key for row in records for key in [row['evidence_id'], *row.get('supporting', [])])
+
+
+def _verdict(value):
+    if value is None:
+        return 'unknown'
+    if type(value) is not bool:
+        raise EvaluationError('invalid outcome')
+    return 'satisfied' if value else 'unsatisfied'
+
+
+SOURCE_CHECKS: dict[str, Callable] = {'permission_records': _check_permission_rows, 'gpo_links': _check_policy_rows}
+SOURCES: dict[str, Callable] = {'permission_records': permission_rows, 'gpo_links': policy_rows}
+OPERATORS: dict[str, Callable] = {
+    'max_distinct': lambda values, expected: len(set(values)) <= expected,
+    'reference_consistency': _reference_consistency,
+}
 
 
 def _result_id(revision: str, rule: dict, group: tuple) -> str:
@@ -72,9 +152,9 @@ def _evaluate(rule: dict, revision: str, group: tuple, records: list[dict]) -> d
         'id': _result_id(revision, rule, group),
         'revision': revision, 'rule_id': rule['id'], 'rule_version': rule['version'],
         'group': dict(zip(rule['group_by'], group, strict=True)), 'labels': records[0]['labels'],
-        'applicability': 'applicable', 'verdict': 'satisfied' if satisfied else 'unsatisfied',
-        'review_only': not satisfied, 'confidence': rule['confidence'], 'severity': rule['severity'],
-        'values': sorted(set(values)), 'evidence_ids': sorted(r['evidence_id'] for r in records),
+        'applicability': 'applicable', 'verdict': _verdict(satisfied),
+        'review_only': satisfied is False, 'confidence': rule['confidence'], 'severity': rule['severity'],
+        'related_object': records[0].get('related'), 'values': sorted(set(values)), 'evidence_ids': _refs(records),
     }
 
 
@@ -86,20 +166,23 @@ def _execute(rule: dict, revision: str, rows: list[dict]) -> list[dict]:
     items = []
     seen = set()
     for group, records in sorted(groups.items()):
+        if len(items) % 512 == 0:
+            limits.check()
         item = _evaluate(rule, revision, group, records)
-        refs = sorted(r['evidence_id'] for r in records)
+        refs = _refs(records)
         values = sorted({r[rule['field']] for r in records})
         valid = OPERATORS[rule['operator']](values, rule['expected'])
         fields = {'id', 'revision', 'rule_id', 'rule_version', 'group', 'labels', 'applicability', 'verdict',
-                  'review_only', 'confidence', 'severity', 'values', 'evidence_ids'}
+                  'review_only', 'confidence', 'severity', 'values', 'evidence_ids', 'related_object'}
         if (type(item) is not dict or set(item) != fields or item['id'] != _result_id(revision, rule, group)
                 or not refs or len(set(refs)) != len(refs) or item['id'] in seen
                 or item['revision'] != revision or item['rule_id'] != rule['id']
                 or item['rule_version'] != rule['version'] or item['applicability'] != 'applicable'
                 or item['group'] != dict(zip(rule['group_by'], group, strict=True))
                 or item['labels'] != records[0]['labels'] or item['evidence_ids'] != refs
-                or item['values'] != values or item['review_only'] is not (not valid)
-                or item['verdict'] != ('satisfied' if valid else 'unsatisfied')
+                or item['related_object'] != records[0].get('related')
+                or item['values'] != values or item['review_only'] is not (valid is False)
+                or item['verdict'] != _verdict(valid)
                 or any(item[k] != rule[k] for k in ('severity', 'confidence'))):
             raise EvaluationError('unsupported evaluation')
         seen.add(item['id'])
@@ -107,6 +190,7 @@ def _execute(rule: dict, revision: str, rows: list[dict]) -> list[dict]:
     return items
 
 
+@limits.bounded
 def evaluate(path: str | Path, revision: str) -> dict:
     """Evaluate independently of legacy runs and never modify the workspace."""
     rules = catalogue.controls()
@@ -117,12 +201,15 @@ def evaluate(path: str | Path, revision: str) -> dict:
         decision = quality.read(db, revision)
         verify_projection(db, revision)
         for rule in rules:
+            limits.check()
             summary = dict(rule=rule, status='skipped', verdict='unknown', evaluated=0, review_count=0)
             summaries.append(summary)
             categories = decision['categories']
+            summary['completeness'] = categories[rule['source']]['completeness']
             missing = quality.missing_inputs(categories, rule['requires'])
             if missing:
                 summary['missing'] = missing
+                summary['reason'] = ', '.join(key + ' ' + categories[key]['state'] for key in missing)
                 if any(categories[k]['state'] == 'malformed' for k in missing):
                     summary['verdict'] = 'unable_to_evaluate'
                 continue
@@ -130,18 +217,93 @@ def evaluate(path: str | Path, revision: str) -> dict:
                 if (rule['source'] not in SOURCES or rule['source'] not in SOURCE_CHECKS
                         or rule['operator'] not in OPERATORS):
                     raise EvaluationError('unsupported module')
-                rows = SOURCES[rule['source']](db, revision)
+                rows = SOURCES[rule['source']](db, revision) if categories[rule['source']]['count'] else []
                 if type(rows) is not list or len(rows) != categories[rule['source']]['count']:
                     raise EvaluationError('incomplete evidence')
-                SOURCE_CHECKS[rule['source']](db, revision, rows)
+                if rows:
+                    SOURCE_CHECKS[rule['source']](db, revision, rows)
                 results = _execute(rule, revision, rows)
-            except EvaluationError:
-                summary.update(status='failed', verdict='unable_to_evaluate', code='CSH-ANALYSIS-001')
+            except limits.LimitError:
+                raise
+            except (EvaluationError, ValueError, LookupError, TypeError, RuntimeError):
+                summary.update(status='failed', verdict='unable_to_evaluate', code='CSH-ANALYSIS-001',
+                               reason='The module could not validate its evidence or results.')
                 continue
             reviews = sum(item['review_only'] for item in results)
-            summary.update(status='succeeded', evaluated=len(results), review_count=reviews,
-                           verdict='not_applicable' if not results else 'unsatisfied' if reviews else 'satisfied')
+            unknown = sum(item['verdict'] == 'unknown' for item in results)
+            summary.update(status='succeeded', evaluated=len(results), review_count=reviews, unknown_count=unknown,
+                           verdict='not_applicable' if not results else 'unsatisfied' if reviews else
+                           'unknown' if unknown else 'satisfied')
             items.extend(results)
     items.sort(key=lambda item: (not item['review_only'], item['id']))
-    return dict(revision=revision, catalogue_version=1, decision=decision['decision'],
+    limits.check()
+    return dict(revision=revision, catalogue_version=1, catalogue_id=hashlib.sha256(encode(rules).encode()).hexdigest(),
+                completeness=decision['completeness'], decision=decision['decision'],
                 limitations=decision['reasons'], modules=summaries, items=items)
+
+
+def _evidence_signatures(db, result):
+    """Compare facts, never revision-specific evidence IDs or capture timestamps."""
+    needed = {ref for item in result['items'] for ref in item['evidence_ids']}
+    excerpts = {}
+    for ref, raw in db.execute('SELECT id,excerpt FROM evidence_records WHERE dir_id=?', (result['revision'],)):
+        if ref in needed:
+            value = json.loads(raw)
+            value.pop('observed_at', None)
+            excerpts[ref] = hashlib.sha256(encode(value).encode()).digest()
+    return {item['id']: sorted(excerpts[ref] for ref in item['evidence_ids']) for item in result['items']}
+
+
+@limits.bounded
+def compare(path, before, after):
+    """Re-evaluate both immutable observations under the installed catalogue."""
+    from cashewf.diff.directory import conflicts, observation_context
+
+    with workspace.connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        ambiguous = conflicts(db)
+        a, b = (observation_context(db, key, ambiguous) for key in (before, after))
+        context = dict(before=before, after=after, coverage=[a[2], b[2]], items=[],
+                       basis='current_catalogue_replay')
+        if a[:2] != b[:2] or a[0].startswith(('conflict:', 'unverified:')) or a[3:] != b[3:]:
+            return dict(context, status='incomparable', reason='Domain, source, collector or scope differs.')
+        first, second = (evaluate(db, key) for key in (before, after))
+        context['catalogues'] = [dict(version=r['catalogue_version'], id=r['catalogue_id'])
+                                 for r in (first, second)]
+        if context['catalogues'][0] != context['catalogues'][1]:
+            return dict(context, status='different_catalogue_versions',
+                        reason='The evaluation definitions differ.')
+        left, right = ({(item['rule_id'], encode(item['group'])): item for item in r['items']}
+                       for r in (first, second))
+        old_evidence, new_evidence = (_evidence_signatures(db, r) for r in (first, second))
+        blocked = {m['rule']['id'] for r in (first, second) for m in r['modules'] if m['status'] != 'succeeded'}
+        sources = {m['rule']['id']: m['rule']['source'] for m in first['modules']}
+        context['unevaluable_rules'] = sorted(blocked)
+        context['limitations'] = [first['limitations'], second['limitations']]
+        for key in sorted(left.keys() | right.keys()):
+            old, new = left.get(key), right.get(key)
+            if not any(row and (row['review_only'] or row['verdict'] == 'unknown') for row in (old, new)):
+                continue
+            if key[0] in blocked or any(row and row['verdict'] == 'unknown' for row in (old, new)):
+                status = 'unevaluable'
+            elif old and new and old['rule_version'] != new['rule_version']:
+                status = 'different_catalogue_versions'
+            elif not old or not new:
+                absent = first if not old else second
+                gaps = set(absent['limitations'])
+                incomplete = gaps.intersection({'inventory_truncated', 'requested_objects_missing'})
+                if sources[key[0]] == 'permission_records':
+                    incomplete |= gaps.intersection({'malformed_descriptors', 'unavailable_descriptors',
+                                                     'unresolved_permissions_unresolved'})
+                status = ('unevaluable' if incomplete else
+                          'newly_observed' if new else 'no_longer_observed')
+            elif not old['review_only']:
+                status = 'newly_observed'
+            elif not new['review_only']:
+                status = 'no_longer_observed'
+            else:
+                status = 'persisting' if old_evidence[old['id']] == new_evidence[new['id']] else 'changed_evidence'
+            context['items'].append(dict(rule_id=key[0], status=status, before=old, after=new))
+        limits.check()
+        return dict(context, status='comparable')

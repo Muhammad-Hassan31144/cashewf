@@ -25,7 +25,7 @@ class AssessmentTests(unittest.TestCase):
         for change in (dict(version=2), dict(version=True), dict(severity='critical'), dict(confidence='proven'),
                        dict(field='target'), dict(expected=False), dict(operator='eval'), dict(source='unknown'),
                        dict(requires=[]), dict(group_by=['principal']), dict(command='anything')):
-            rule, = catalogue.controls()
+            rule, = [r for r in catalogue.controls() if r['id'] == 'permission-effect-consistency']
             rule.update(change)
             with self.assertRaises(catalogue.CatalogueError):
                 catalogue.controls(json.dumps(dict(version=1, definitions=[rule])).encode())

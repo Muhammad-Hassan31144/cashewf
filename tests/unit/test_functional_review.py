@@ -177,7 +177,7 @@ class FunctionalReview(unittest.TestCase):
 
     def test_isolation_with_two_instances_of_the_same_approved_predicate(self):
         revision = workspace.import_payload(self.path, workspace.validate(self.demo))
-        rule, = catalogue.controls()
+        rule, = [r for r in catalogue.controls() if r['id'] == 'permission-effect-consistency']
         # Test dispatcher isolation without admitting a second production binding.
         duplicate = rule | dict(id='test-instance')
         original = assessment._evaluate

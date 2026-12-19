@@ -120,7 +120,6 @@ def controls(raw: bytes | None = None) -> list[dict]:
                 'group_by', 'operator', 'field', 'expected', 'severity', 'confidence', 'reference'})
         require(all(prose(rule[k]) for k in text_fields))
         require(type(rule['version']) is int and rule['version'] == 1)
-        require(type(rule['expected']) is int and rule['expected'] >= 1)
         require(type(rule['source']) is str and rule['source'] in available)
         spec = available[rule['source']]
         require(rule['requires'] == [*spec['depends_on'], rule['source']])
@@ -128,12 +127,17 @@ def controls(raw: bytes | None = None) -> list[dict]:
         require(all(type(k) is str and k in spec['required'] for k in rule['group_by']))
         require(rule['subject'] in rule['group_by'] and rule['field'] not in rule['group_by'])
         require(rule['reference'] == 'controls.md#' + rule['id'])
-        # Only this semantic binding has been reviewed. The interpreter has no
-        # rule IDs or directory-specific predicates.
-        require(rule['id'] == 'permission-effect-consistency' and rule['source'] == 'permission_records'
-                and rule['categories'] == ['user', 'computer', 'group'] and rule['subject'] == 'principal'
-                and rule['group_by'] == ['principal', 'target', 'permission']
-                and rule['operator'] == 'max_distinct' and rule['expected'] == 1
-                and rule['field'] == 'effect' and rule['severity'] == 'informational'
-                and rule['confidence'] == 'direct')
+        approved = {
+            'permission-effect-consistency': ('permission_records', ['user', 'computer', 'group'],
+                'principal', ['principal', 'target', 'permission'], 'max_distinct', 'effect', 1),
+            'policy-link-integrity': ('gpo_links', ['ou', 'container'], 'ou_id',
+                ['ou_id', 'gpo_dn'], 'reference_consistency', 'reference_state', 'consistent'),
+        }
+        require(rule['id'] in approved)
+        binding = approved[rule['id']]
+        require(type(rule['expected']) is type(binding[-1]))
+        require(tuple(rule[key] for key in ('source', 'categories', 'subject', 'group_by',
+                'operator', 'field', 'expected')) == binding)
+        require(rule['severity'] == 'informational' and rule['confidence'] == 'direct')
+    require({rule['id'] for rule in rules} == set(approved))
     return rules

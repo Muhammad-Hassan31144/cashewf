@@ -17,6 +17,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
+from cashewf import limits
 from cashewf.application import discovery, catalogue, quality
 from cashewf.storage.workspace import connect, failures
 
@@ -35,6 +36,7 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
     if any(len(values) != 1 for values in query.values()):
         raise ValueError('repeated query parameter')
     allowed = {
+        '/api/uncertainties': ('revision', 'offset', 'limit'),
         '/api/quality': ('revision',), '/api/assessments': ('revision', 'offset', 'limit'),
         '/api/evidence': ('revision', 'id'),
         '/api/runs': ('revision',), '/api/collections': (),
@@ -52,6 +54,9 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         raise ValueError('unknown query parameter')
     params = {key: values[0] for key, values in query.items()}
     match route:
+        case '/api/uncertainties':
+            return discovery.uncertainties(workspace, _id(params.get('revision', '')),
+                                           int(params.get('offset', 0)), int(params.get('limit', 25)))
         case '/api/quality':
             return quality.read(workspace, _id(params.get('revision', '')))
         case '/api/assessments':
@@ -199,6 +204,9 @@ def create_server(
                     raise LookupError('unknown asset') from None
                 media_type = mimetypes.guess_type(asset.name)[0] or 'application/octet-stream'
                 self._reply(body, 200, media_type)
+            except limits.LimitError as exc:
+                self._error(413, f'{exc}. Reduce the workload and retry.', code='CSH-LIMIT-001',
+                            phase='processing', category='resource')
             except catalogue.CatalogueError:
                 self._error(503, 'Invalid catalogue. Check the installed package.',
                             code='CSH-CONFIG-001', phase='input', category='configuration')

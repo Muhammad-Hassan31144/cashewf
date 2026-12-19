@@ -345,6 +345,11 @@ def _shared_findings(first, second, missing):
 
 
 def observations(path: PathLike, before: str, after: str, offset: int, limit: int, kind='objects') -> dict:
+    if kind == 'assessments':
+        if offset < 0 or not 1 <= limit <= LIMIT:
+            raise ValueError('invalid page')
+        result = assessment.compare(path, before, after)
+        return {**result, **_page(result['items'], offset, limit)}
     diff = compare_directory(path, before, after)
     if not diff['comparable'] and not diff['visibility_only']:
         raise ValueError('different or unverified domains')
@@ -582,6 +587,7 @@ def report(path, revision):
                    scope=scan['scope'], not_observed=scan['not_observed'])
     result = assessment.evaluate(path, revision)
     context.update(ingestion=result['decision'], quality_limits=result['limitations'],
+                   completeness=result['completeness'], catalogue_id=result['catalogue_id'],
                    control_status=[m['rule']['id'] + ' ' + m['verdict'] for m in result['modules']])
     with connection(path) as db:
         records = db.execute(
@@ -635,3 +641,45 @@ def report_csv(data):
                    guidance=rule['remediation'], limitations=[rule['impact'], rule['false_positives']])
         writer.writerow({key: safe(value) for key, value in row.items()})
     return output.getvalue()
+
+
+@limits.bounded
+def uncertainties(path, revision, offset=0, limit=25):
+    """Project recorded external references, control exceptions and missing categories."""
+    if offset < 0 or not 1 <= limit <= LIMIT:
+        raise ValueError('invalid page')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        result = assessment.evaluate(db, revision)
+        decision = quality.read(db, revision)
+        items = []
+        for key, entry in decision['categories'].items():
+            if entry['state'] in ('missing', 'unavailable', 'not_requested', 'malformed') or (
+                    entry['rejected_records'] or entry['unavailable_records']):
+                items.append(dict(category=key, reason=entry['state'] if not (
+                    entry['rejected_records'] or entry['unavailable_records']) else 'descriptor_gaps',
+                    unavailable=entry['unavailable_records'], malformed=entry['rejected_records'],
+                    object_id=None, evidence_ids=[]))
+        subjects = {m['rule']['id']: m['rule']['subject'] for m in result['modules']}
+        for module in result['modules']:
+            if module['status'] == 'failed':
+                items.append(dict(category=module['rule']['id'], reason='evaluation_failed',
+                                  object_id=None, evidence_ids=[]))
+        for item in result['items']:
+            if item['review_only'] or item['verdict'] == 'unknown':
+                items.append(dict(category=item['rule_id'], reason=' / '.join(item['values']),
+                                  object_id=item['group'][subjects[item['rule_id']]],
+                                  evidence_ids=item['evidence_ids'], review_only=item['review_only']))
+        for ref, excerpt in db.execute(
+                """SELECT id,excerpt FROM evidence_records WHERE dir_id=? AND
+                   (json_type(excerpt,'$.external_dn')='text' OR json_type(excerpt,'$.trustee_sid')='text')
+                   ORDER BY id""", (revision,)):
+            row = json.loads(excerpt)
+            membership = 'external_dn' in row
+            items.append(dict(category='unresolved_memberships' if membership else 'unresolved_permissions',
+                              reason='unresolved_member_endpoint' if membership else 'unresolved_trustee',
+                              reference=row.get('external_dn', row.get('trustee_sid')),
+                              object_id=row['observed_id'] if membership else row['target'], evidence_ids=[ref]))
+        limits.check()
+        return dict(revision=revision, **_page(items, offset, limit))
