@@ -231,12 +231,19 @@ def read_fixture(stream):
     if len(raw) > 2_000_000:
         raise ValueError('fixture too large')
 
+    return validate(decode_document(raw))
+
+
+def decode_document(raw: bytes):
     def pairs(items):
         result = dict(items)
         if len(result) != len(items):
             raise ValueError('duplicate key')
         return result
-    return validate(json.loads(raw, object_pairs_hook=pairs))
+    try:
+        return json.loads(raw, object_pairs_hook=pairs)
+    except RecursionError:
+        raise ValueError('document too deeply nested') from None
 
 
 def import_payload(path, payload):

@@ -45,7 +45,7 @@ def _trust_evidence(path):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('oversized trust evidence')
-    data = json.loads(raw)
+    data = workspace.decode_document(raw)
     if not isinstance(data, dict) or set(data) != {'domain_guid', 'trusts'}:
         raise ValueError('invalid trust evidence')
     workspace.validate_trusts(data['trusts'])
@@ -120,12 +120,10 @@ def _dashboard(args) -> int:
                 }.get(exc.result.code, 'Authentication unavailable')
             elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-005':
                 status = 'Access denied'
-            elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-007':
-                status = 'Permission evidence limit'
+            elif limit or (isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-007'):
+                status = 'Evidence limit exceeded'
             elif isinstance(exc, KeyboardInterrupt):
                 status = 'Interrupted'
-            elif limit:
-                status = 'Evidence limit exceeded'
             elif isinstance(exc, ValueError):
                 status = 'Observation validation failed'
             elif publishing and isinstance(exc, RuntimeError):

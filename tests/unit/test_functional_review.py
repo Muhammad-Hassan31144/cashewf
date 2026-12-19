@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from cashewf.application import assessment, catalogue, discovery, quality
+from cashewf.cli.main import _trust_evidence
 from cashewf.identities import history
 from cashewf.storage import workspace
 from cashewf.storage.audit import audit
@@ -152,6 +153,45 @@ class FunctionalReview(unittest.TestCase):
         self.assertIn('unavailable_descriptors', result['limitations'])
         self.assertTrue(result['items'][0]['review_only'])
         self.assertEqual(len(result['items'][0]['evidence_ids']), 2)
+
+    def test_legacy_membership_diff_distinguishes_absent_and_empty(self):
+        runs = []
+        for data in [self.demo, self.demo | dict(relationships=[]),
+                     dict(schema_version=1, domain='demo.invalid', objects=self.demo['objects'])]:
+            revision = workspace.import_payload(self.path, workspace.validate(data))
+            runs.append(history.analyze(self.path, history.register(self.path, revision, ['demo-1'])))
+        self.assertTrue(discovery.compare_runs(self.path, runs[0], runs[1])['comparable'])
+        missing = discovery.compare_runs(self.path, runs[0], runs[2])
+        self.assertFalse(missing['comparable'])
+        self.assertEqual(missing['missing_inputs'], ['memberships'])
+        self.assertEqual({row['status'] for row in missing['changes']}, {'NOT_COMPARABLE'})
+
+    def test_duplicate_keys_in_operator_evidence_are_rejected(self):
+        path = self.path.with_name('operator.json')
+        path.write_text('{"domain_guid":"one","domain_guid":"two","trusts":[]}')
+        with self.assertRaises(ValueError):
+            _trust_evidence(path)
+        path.write_text('{"domain_guid":"one","trusts":[{"direction":"unknown","target":"a","target":"b"}]}')
+        with self.assertRaises(ValueError):
+            _trust_evidence(path)
+
+    def test_isolation_with_two_instances_of_the_same_approved_predicate(self):
+        revision = workspace.import_payload(self.path, workspace.validate(self.demo))
+        rule, = catalogue.controls()
+        # Test dispatcher isolation without admitting a second production binding.
+        duplicate = rule | dict(id='test-instance')
+        original = assessment._evaluate
+
+        def inject(binding, *args):
+            return {} if binding is duplicate else original(binding, *args)
+
+        with patch.object(catalogue, 'controls', return_value=[duplicate, rule]), patch.object(
+                assessment, '_evaluate', side_effect=inject):
+            result = assessment.evaluate(self.path, revision)
+        self.assertEqual([m['status'] for m in result['modules']], ['failed', 'succeeded'])
+        self.assertEqual([r['rule_id'] for r in result['items']], [rule['id']])
+        with self.assertRaises(catalogue.CatalogueError):
+            catalogue.controls(json.dumps(dict(version=1, definitions=[duplicate, rule])).encode())
 
     def test_control_suppresses_inconsistent_source_attribution(self):
         revision = workspace.import_payload(self.path, workspace.validate(self.demo))

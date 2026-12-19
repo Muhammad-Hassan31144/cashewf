@@ -218,6 +218,16 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn('test-only', self.err.getvalue())
         self.serve.assert_not_called()
 
+    def test_membership_limit_is_not_reported_as_permission_failure(self):
+        with patch('cashewf.cli.main._password', return_value='test-only'), patch(
+            'cashewf.cli.main.read_observations', side_effect=CollectionError(
+                'CSH-LDAP-007', 'Membership evidence exceeds the supported limit.')
+        ):
+            self.assertEqual(main(['-d', DOMAIN, '-u', 'Ada']), 1)
+        failure, = workspace.failures(self.path)
+        self.assertEqual(failure['status'], 'Evidence limit exceeded')
+        self.assertEqual(discovery.collections(self.path), [])
+
     def test_evidence_limit_at_save_is_reported_clearly(self):
         with patch('cashewf.cli.main._password', return_value='test-only'), patch(
             'cashewf.cli.main.read_observations', return_value=observation()
