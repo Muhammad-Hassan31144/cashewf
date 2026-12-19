@@ -1,8 +1,9 @@
 """Shared admission limits and cooperative Linux operation budgets."""
 from contextvars import ContextVar
 from functools import wraps
-from time import monotonic
 import os
+import resource
+from time import monotonic
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_EVIDENCE = 100_000
@@ -18,9 +19,13 @@ class LimitError(ValueError):
 
 
 def resident_bytes():
-    with open('/proc/self/statm', encoding='ascii') as stream:
-        pages = int(stream.read().split()[1])
-    return pages * PAGE_SIZE
+    try:
+        with open('/proc/self/statm', encoding='ascii') as stream:
+            pages = int(stream.read().split()[1])
+        return pages * PAGE_SIZE
+    except OSError:
+        # Restricted Linux environments may omit procfs. Peak RSS is conservative.
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
 PAGE_SIZE = os.sysconf('SC_PAGE_SIZE')
@@ -55,6 +60,11 @@ def volume(data, specs):
             if len(rows) > spec['max_records']:
                 raise LimitError(key)
             total += len(rows)
+    supplied = data.get('supplied_trusts')
+    if type(supplied) is list:
+        if len(supplied) > specs['trusts']['max_records']:
+            raise LimitError('supplied_trusts')
+        total += len(supplied)
     if total > MAX_EVIDENCE:
         raise LimitError('aggregate evidence')
 

@@ -114,6 +114,12 @@ def check_output(specs, payload, **mode):
 def controls(raw: bytes | None = None) -> list[dict]:
     available = collection()
     rules = document('controls', raw)
+    approved = {
+        'permission-effect-consistency': ('permission_records', ['user', 'computer', 'group'],
+            'principal', ['principal', 'target', 'permission'], 'max_distinct', 'effect', 1),
+        'policy-link-integrity': ('gpo_links', ['ou', 'container'], 'ou_id',
+            ['ou_id', 'gpo_dn'], 'reference_consistency', 'reference_state', 'consistent'),
+    }
     text_fields = {'title', 'description', 'rationale', 'false_positives', 'impact', 'remediation'}
     for rule in rules:
         require(set(rule) == text_fields | {'id', 'version', 'categories', 'requires', 'source', 'subject',
@@ -127,12 +133,6 @@ def controls(raw: bytes | None = None) -> list[dict]:
         require(all(type(k) is str and k in spec['required'] for k in rule['group_by']))
         require(rule['subject'] in rule['group_by'] and rule['field'] not in rule['group_by'])
         require(rule['reference'] == 'controls.md#' + rule['id'])
-        approved = {
-            'permission-effect-consistency': ('permission_records', ['user', 'computer', 'group'],
-                'principal', ['principal', 'target', 'permission'], 'max_distinct', 'effect', 1),
-            'policy-link-integrity': ('gpo_links', ['ou', 'container'], 'ou_id',
-                ['ou_id', 'gpo_dn'], 'reference_consistency', 'reference_state', 'consistent'),
-        }
         require(rule['id'] in approved)
         binding = approved[rule['id']]
         require(type(rule['expected']) is type(binding[-1]))

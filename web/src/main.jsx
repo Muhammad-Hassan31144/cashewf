@@ -82,6 +82,9 @@ function Quality({ scan, explore }) {
             <td>{row.name}</td>
             <td><span className={'badge ' + row.state}>{human(row.state)}</span>
               <small>Scope · {human(row.completeness)}</small>
+              {Object.entries(row.field_gaps).map(([field, gaps]) => <small key={field}>
+                {field} · {gaps.omitted > 0 && gaps.omitted + ' omitted '}{gaps.unavailable > 0 && gaps.unavailable + ' unavailable'}
+              </small>)}
               {!!row.rejected_records && <small>{row.rejected_records} malformed</small>}
               {!!row.unavailable_records && <small>{row.unavailable_records} unavailable</small>}</td>
             <td>{row.count ?? '—'}</td>
@@ -609,8 +612,8 @@ function Workspace({ collections, failures }) {
                 ? ' · Object metadata only. Membership and effective permissions remain unknown.'
                 : ` · Membership records: ${scan.membership_records ?? 'unavailable'} · Permission records: ${scan.permission_records ?? 'unavailable'}. Effective access remains unknown.`)}</p>
           {scan.source === 'ldaps_base' && (scan.unresolved_memberships || scan.unresolved_permissions) ? <p>
-            Unresolved records · {scan.unresolved_memberships ?? 'Unavailable'} external memberships · {scan.unresolved_permissions ?? 'Unavailable'} permission trustees.
-            These records were observed but cannot be attributed to an inventoried object.
+            Unresolved records · External memberships {scan.unresolved_memberships ?? 'unavailable'} · Permission trustees {scan.unresolved_permissions ?? 'unavailable'}.
+            Open Evidence to inspect the recorded endpoints.
           </p> : null}
           {scan.permission_gaps && <p className="warning">Some permission descriptors were unavailable or malformed. Review Data quality for counts.</p>}
           {scan.identity_conflict && <p className="warning">Conflicting domain SIDs. This observation is isolated from comparisons.</p>}

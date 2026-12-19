@@ -152,8 +152,9 @@ def _dashboard(args) -> int:
             summary = discovery.assessments(path, revision, limit=1)
             print(f"Observation {revision} · {summary['decision']}", file=sys.stderr)
             for module in summary['modules']:
-                print(f"{module['rule']['id']} · {module['status']} · {module['review_count']} flagged for review",
-                      file=sys.stderr)
+                outcome = module.get('reason') or (
+                    f"{module['review_count']} flagged for review · {module['unknown_count']} unknown")
+                print(f"{module['rule']['id']} · {module['status']} · {outcome}", file=sys.stderr)
         except limits.LimitError as exc:
             print(f'CSH-LIMIT-001: Observation saved. Review stopped at the {exc.resource} limit.', file=sys.stderr)
         except (ValueError, RuntimeError, sqlite3.Error, OSError):

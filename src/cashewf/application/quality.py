@@ -19,7 +19,7 @@ def _category(data: dict, spec: dict, source: str) -> dict:
             state = 'missing'
         elif source == 'synthetic_fixture' or data.get('schema_version') in (1, 2):
             state = 'unavailable'
-        elif issues and key in ('permission_records', 'unresolved_permissions', 'gpos'):
+        elif issues and spec['acquire'] in ('permissions', 'metadata'):
             state = 'not_requested'
         else:
             state = 'missing'
@@ -47,7 +47,17 @@ def _category(data: dict, spec: dict, source: str) -> dict:
     if key == 'permission_records':
         value = issues.get('unavailable', 0)
         unavailable = value if type(value) is int and value >= 0 else 0
-    return dict(id=key, name=spec['name'], state=state, count=len(records) if type(records) is list else None,
+    gaps = {}
+    if source == 'ldaps_base' and records and state == 'present':
+        # Report only what the canonical rows establish. Omission does not reveal intent.
+        fields = sorted(set(spec['optional']) | {
+            name for name, kind in spec['required'].items() if kind == 'nullable_text'})
+        for field in fields:
+            omitted = sum(field not in row for row in records)
+            unavailable_count = sum(field in row and row[field] is None for row in records)
+            if omitted or unavailable_count:
+                gaps[field] = dict(omitted=omitted, unavailable=unavailable_count)
+    return dict(id=key, name=spec['name'], state=state, field_gaps=gaps, count=len(records) if type(records) is list else None,
                 rejected_records=rejected, unavailable_records=unavailable)
 
 
@@ -79,21 +89,23 @@ def completeness(data, source, categories):
     return overall
 
 
-def decide(data: dict, source: str) -> dict:
+def decide(data: dict, source: str, *, admission=True) -> dict:
     """Return a safe decision even for untrusted JSON. No raw values in errors."""
     specs = collection()
     document = data if type(data) is dict else {}
     categories = {key: _category(document, spec, source) for key, spec in specs.items()}
     reasons = []
     try:
-        limits.volume(document, specs)
+        if admission:
+            limits.volume(document, specs)
         if source == 'ldaps_base':
             payload = workspace.validate_live(data)
         elif source == 'synthetic_fixture':
             payload = workspace.validate(data)
         else:
             raise ValueError('invalid source')
-        limits.size(payload)
+        if admission:
+            limits.size(payload)
     except limits.LimitError as error:
         reasons.append('limit_' + error.resource.replace(' ', '_'))
     except (ValueError, TypeError, OverflowError) as error:
@@ -164,7 +176,8 @@ def read(path: str | Path, revision: str) -> dict:
         raise ValueError('unknown observation')
     payload, source, domain = row
     data = json.loads(payload)
-    result = decide(data, source)
+    # Admission ceilings cannot retroactively invalidate a previously valid revision.
+    result = decide(data, source, admission=False)
     if (result['decision'] == 'REJECTED' or hashlib.sha256(payload.encode()).hexdigest() != revision
             or data.get('domain_guid', data['domain']) != domain):
         raise RuntimeError('invalid saved observation')

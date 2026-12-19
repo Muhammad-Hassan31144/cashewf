@@ -72,6 +72,28 @@ class InputClosure(unittest.TestCase):
         workspace.record_failure(self.path, TIME, DOMAIN, 'Example', 'Interrupted')
         self.assertEqual(workspace.failures(self.path)[0]['completeness'], 'interrupted')
 
+    def test_field_availability_and_historical_read_independent_of_admission(self):
+        data, _ = _read_domain(standard())
+        data['gpos'][0]['sys_path'] = None
+        key = discovery.run_summary(self.path, discovery.save_scan(self.path, data))['dir_id']
+        original = quality.read(self.path, key)
+        self.assertEqual(original['categories']['gpos']['field_gaps']['sys_path'],
+                         dict(omitted=0, unavailable=1))
+        self.assertGreater(original['categories']['objects']['field_gaps']['sid']['omitted'], 0)
+        with patch.object(limits, 'MAX_BYTES', 1):
+            self.assertEqual(quality.decide(data, 'ldaps_base')['decision'], 'REJECTED')
+            self.assertEqual(quality.read(self.path, key), original)
+
+    def test_supplement_is_in_aggregate_budget(self):
+        data, _ = _read_domain(standard())
+        data['supplied_trusts'] = data['trusts']
+        specs = catalogue.collection()
+        count = sum(len(data.get(key, [])) for key in specs)
+        with patch.object(limits, 'MAX_EVIDENCE', count):
+            self.assertIn('limit_aggregate_evidence', quality.decide(data, 'ldaps_base')['reasons'])
+        with patch.object(limits, 'MAX_EVIDENCE', count + 1):
+            self.assertEqual(quality.decide(data, 'ldaps_base')['decision'], 'ACCEPTED_WITH_LIMITATIONS')
+
     def test_aggregate_boundaries_and_transaction_rollback(self):
         discovery.save_scan(self.path, observation())
         before = workspace.snapshots(self.path)
