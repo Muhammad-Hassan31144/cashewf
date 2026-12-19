@@ -1,5 +1,4 @@
 """Offline application services shared by the CLI and Discovery Board."""
-from contextlib import closing
 import csv
 import io
 import hashlib
@@ -8,11 +7,12 @@ from pathlib import Path
 from cashewf import limits
 from cashewf.application import assessment, quality
 from cashewf.storage.audit import verify_projection
+from cashewf.storage.reader import ReadConnection
 
 from cashewf.diff.membership import compare
 from cashewf.diff.directory import compare_directory, comparable_context, conflicts, domain_key
 from cashewf.identities import history
-from cashewf.storage.workspace import connect, connection, init, insert_revision, validate_live
+from cashewf.storage.workspace import connection, init, insert_revision, validate_live
 
 PathLike = str | Path
 DEFAULT_RULESET = 'offline-v1'
@@ -31,7 +31,7 @@ def _digest(value: object) -> str:
 def ruleset(path: PathLike, critical_assets: list[str]) -> str:
     """Save an immutable classification revision using known object IDs."""
     assets = sorted(set(critical_assets))
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         for asset in assets:
             if not db.execute('SELECT 1 FROM ad_objects WHERE object_id=? LIMIT 1', (asset,)).fetchone():
                 raise ValueError('unknown critical asset')
@@ -139,6 +139,8 @@ def _validated_run(path: PathLike, run_id: str) -> dict:
     with connection(path) as db:
         if not db.in_transaction:
             db.execute('BEGIN')
+        if isinstance(db, ReadConnection) and db.validated_run and db.validated_run[0] == run_id:
+            return db.validated_run[1]
         run = history.load_once(db, 'analysis', run_id)
         revision = run['dir_id']
         verify_projection(db, revision)
@@ -162,11 +164,22 @@ def _validated_run(path: PathLike, run_id: str) -> dict:
             for item in run['findings']:
                 if item['rule_id'] == 'permission-evidence':
                     item['limitations'] = ['Direct recorded effects only. Effective access is unknown.']
+        if isinstance(db, ReadConnection):
+            db.validated_run = (run_id, run, membership)
         return run
 
 
+def _membership(path, run):
+    if isinstance(path, ReadConnection) and path.validated_run and path.validated_run[1] is run:
+        return path.validated_run[2]
+    return history.load(path, 'run', run['membership_run'])
+
+
 def run_summary(path: PathLike, run_id: str) -> dict:
-    run = history.load_once(path, 'analysis', run_id)
+    if isinstance(path, ReadConnection) and path.validated_run and path.validated_run[0] == run_id:
+        run = path.validated_run[1]
+    else:
+        run = history.load_once(path, 'analysis', run_id)
     return {'id': run_id, **{field: value for field, value in run.items() if field != 'findings'}}
 
 
@@ -209,7 +222,7 @@ def findings(
 
 
 def evidence(path: PathLike, revision: str, evidence_id: str) -> dict:
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         row = db.execute(
             'SELECT source,observed_at,coverage,excerpt FROM evidence_records WHERE dir_id=? AND id=?',
             (revision, evidence_id),
@@ -245,8 +258,9 @@ def export_run(path: PathLike, run_id: str) -> dict:
 
 
 def collections(path: PathLike, revision: str | None = None) -> list[dict]:
-    with closing(connect(path)) as db:
-        db.execute('BEGIN')
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
         ambiguous = conflicts(db)
         rows = db.execute(
             "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END, "
@@ -299,7 +313,7 @@ def objects(path: PathLike, revision: str, offset: int, limit: int, q: str = '',
     if kind not in ('', 'user', 'computer', 'group', 'ou', 'container', 'gpo'):
         raise ValueError('invalid type')
     query = q.strip().casefold()
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         if not db.execute('SELECT 1 FROM directory_revisions WHERE id=?', (revision,)).fetchone():
             raise ValueError('unknown observation')
         where = ' FROM ad_objects WHERE dir_id=?'
@@ -393,13 +407,13 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
 
 
 def _objects(path: PathLike, revision: str) -> dict:
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         return dict(db.execute('SELECT object_id,name FROM ad_objects WHERE dir_id=?', (revision,)))
 
 
 def identities(path: PathLike, run_id: str) -> list[dict]:
     run = _validated_run(path, run_id)
-    source = history.load(path, 'run', run['membership_run'])
+    source = _membership(path, run)
     names = _objects(path, run['dir_id'])
     return [{'id': result['identity'], 'name': names[result['identity']]} for result in source['results']]
 
@@ -408,7 +422,7 @@ def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permi
     if not 1 <= limit <= LIMIT:
         raise ValueError('invalid graph limit')
     run = _validated_run(path, run_id)
-    source = history.load(path, 'run', run['membership_run'])
+    source = _membership(path, run)
     result = next((result for result in source['results'] if result['identity'] == origin), None)
     if result is None:
         raise ValueError('unknown assessed identity')
@@ -485,7 +499,7 @@ def _finding_changes(first, second, changed):
 
 
 def compare_runs(path: PathLike, before: str, after: str) -> dict:
-    with closing(connect(path)) as db:
+    with connection(path) as db:
         if history.has_once(db, 'analysis', before) or history.has_once(db, 'analysis', after):
             return difference(path, before, after)
     return compare(path, before, after)

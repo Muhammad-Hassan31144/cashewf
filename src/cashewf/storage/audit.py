@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from cashewf.storage import workspace
+from cashewf.storage.reader import ReadConnection
 
 
 def _check(db, expected, key, payload, domain, source):
@@ -33,6 +34,10 @@ def _check(db, expected, key, payload, domain, source):
 
 def verify_projection(db: sqlite3.Connection, revision: str) -> None:
     """Use the audit reconstruction on just the selected immutable observation."""
+    if isinstance(db, ReadConnection):
+        if db.verified_revision == revision:
+            return
+        db.invalidate()
     row = db.execute('SELECT payload,domain_id,source FROM directory_revisions WHERE id=?', (revision,)).fetchone()
     if not row:
         raise ValueError('unknown observation')
@@ -42,6 +47,8 @@ def verify_projection(db: sqlite3.Connection, revision: str) -> None:
         expected.execute('PRAGMA foreign_keys=ON')
         if _check(db, expected, revision, *row):
             raise RuntimeError('observation integrity check failed')
+    if isinstance(db, ReadConnection):
+        db.verified_revision = revision
 
 
 def audit(path):

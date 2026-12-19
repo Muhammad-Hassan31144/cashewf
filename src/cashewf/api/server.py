@@ -20,6 +20,7 @@ import webbrowser
 from cashewf import limits
 from cashewf.application import discovery, catalogue, quality
 from cashewf.storage.workspace import connect, failures
+from cashewf.storage.reader import Reader
 
 ASSET = re.compile(r'/assets/[a-zA-Z0-9_.-]+')
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -32,6 +33,7 @@ def _id(value: str) -> str:
     return value
 
 
+@limits.bounded
 def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) -> dict:
     if any(len(values) != 1 for values in query.values()):
         raise ValueError('repeated query parameter')
@@ -180,7 +182,11 @@ def create_server(
                         self._error(401, 'Missing or invalid session token.')
                         return
                     query = parse_qs(target.query, keep_blank_values=True, max_num_fields=5)
-                    result = _dispatch(workspace, path, query)
+                    if path in ('/api/collections', '/api/compare', '/api/observations'):
+                        result = _dispatch(workspace, path, query)
+                    else:
+                        with self.server.reader.snapshot() as db:
+                            result = _dispatch(db, path, query)
                     if path == '/api/export' and query.get('format') == ['csv']:
                         body = discovery.report_csv(result).encode()
                         if len(body) > MAX_RESPONSE:
@@ -223,6 +229,7 @@ def create_server(
                 self._error(500, 'Workspace query failed.')
 
     server = DashboardServer(('127.0.0.1', port), Handler)
+    server.reader = Reader(workspace)
     return server, token
 
 
@@ -242,6 +249,12 @@ class DashboardServer(ThreadingHTTPServer):
     # A Linux abstract socket lets a second launch reopen this board without
     # storing a URL or token on disk. It lives only as long as the server.
     local_socket = None
+    reader = None
+
+    def server_close(self):
+        super().server_close()
+        if self.reader:
+            self.reader.close()
 
     def service_actions(self):
         if self.local_socket is None:
