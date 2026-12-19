@@ -93,7 +93,7 @@ def _apply_decoding(specs, categories, counts, reasons):
     if type(counts) is not dict or counts.keys() - specs.keys():
         raise ValueError('invalid diagnostic categories')
     for key, fields in counts.items():
-        if type(fields) is not dict or fields.keys() - set(specs[key]['diagnostic_fields']):
+        if type(fields) is not dict or not fields or fields.keys() - set(specs[key]['diagnostic_fields']):
             raise ValueError('invalid diagnostic fields')
         for values in fields.values():
             if (type(values) is not dict or not values or values.keys() - DECODE_STATES
@@ -187,20 +187,24 @@ def decide(data: dict, source: str, *, admission=True, decoding=None) -> dict:
             permissions['state'] = 'unavailable'
     if not permissions['count'] and categories['unresolved_permissions']['count'] and permissions['state'] == 'observed_empty':
         permissions['state'] = 'unresolved'
-    if permissions['state'] not in ('present', 'observed_empty'):
-        reasons.append('permission_review_limited')
-    if categories['relationships']['state'] not in ('present', 'observed_empty'):
-        reasons.append('membership_review_limited')
     overall = completeness(data, source, categories)
     if decoding is not None:
         _apply_decoding(specs, categories, decoding, reasons)
         # A scoped read records explicit non-request even on a v3 payload.
         for key, fields in decoding.items():
             if fields and all(set(values) == {'not_requested'} for values in fields.values()):
-                if not data.get(key):
+                if not data.get(key) and not (key == 'trusts' and diagnostics.get('trust_source') == 'operator'):
+                    if key == 'permission_records' and 'unresolved_permissions' not in data:
+                        categories['unresolved_permissions'].update(state='not_requested', completeness='not_requested')
+                        if 'unresolved_permissions_missing' in reasons:
+                            reasons.remove('unresolved_permissions_missing')
                     categories[key].update(state='not_requested', completeness='not_requested')
                     if key + '_missing' in reasons:
                         reasons.remove(key + '_missing')
+    if permissions['state'] not in ('present', 'observed_empty'):
+        reasons.append('permission_review_limited')
+    if categories['relationships']['state'] not in ('present', 'observed_empty'):
+        reasons.append('membership_review_limited')
     modules = {}
     for module, key in [('browse', 'objects'), ('membership', 'relationships'), ('permissions', 'permission_records'),
                         ('policy_links', 'gpo_links')]:

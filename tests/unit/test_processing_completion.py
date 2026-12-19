@@ -74,3 +74,13 @@ class ProcessingCompletion(unittest.TestCase):
         second = self.save(data, decoding={'permission_records': {'descriptor': {'unsupported': 1}}})
         self.assertEqual(assessment.compare(self.db, first, second)['items'][0]['status'], 'unevaluable')
         self.assertIn('permissions', discovery.observations(self.db, first, second, 0, 10, 'findings')['missing_inputs'])
+
+    def test_one_missing_effect_under_known_loss_is_not_a_cleared_flag(self):
+        record = observation(group=True)
+        record['permission_records'] = [dict(principal=record['identity_guid'], target=record['objects'][1]['id'],
+                                             permission='Example', effect=x) for x in ('allow', 'deny')]
+        first = self.save(record)
+        record['permission_records'].pop()
+        second = self.save(record, decoding={'permission_records': {'descriptor': {'partially_decoded': 1}}})
+        for a, b in ((first, second), (second, first)):
+            self.assertEqual(assessment.compare(self.db, a, b)['items'][0]['status'], 'unevaluable')

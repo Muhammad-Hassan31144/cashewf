@@ -98,3 +98,40 @@ class InputCompletion(unittest.TestCase):
             self.assertFalse(failure['saved'])
             self.assertEqual(failure['reviews'], 'skipped')
             self.assertTrue(failure['retry'])
+
+    def test_aggregate_and_duration_thresholds(self):
+        with patch.object(limits, 'MAX_EVIDENCE', 2):
+            for n in (1, 2):
+                limits.volume({'objects': [None] * n}, {'objects': {'max_records': 5}})
+            with self.assertRaises(limits.LimitError):
+                limits.volume({'objects': [None] * 3}, {'objects': {'max_records': 5}})
+        for elapsed in (119.99, 120, 120.01):
+            with patch.object(limits, 'monotonic', side_effect=[0, elapsed]):
+                if elapsed < 120:
+                    limits.bounded(lambda: None)()
+                else:
+                    with self.assertRaises(limits.LimitError):
+                        limits.bounded(lambda: None)()
+        self.assertIsNone(limits._deadline.get())
+
+    def test_requested_and_absent_are_distinct_from_empty(self):
+        entries = standard()
+        entries[f'CN=User2,{BASE}']['objectSid'] = []
+        with ldap.capture_decoding() as counts:
+            data, _ = _read(entries, [f'CN=User2,{BASE}', f'OU=Apps,{BASE}'])
+        result = self.save(data, counts)
+        self.assertEqual(counts['objects']['sid'], dict(decoded=1, observed_empty=1, not_returned=1))
+        for key in ('permission_records', 'unresolved_permissions', 'gpos'):
+            self.assertEqual(result['categories'][key]['state'], 'not_requested')
+
+    def test_failure_codes_survive_reopen(self):
+        for family, count in [('LDAP', 8), ('AUTH', 4)]:
+            for index in range(1, count + 1):
+                code = f'CSH-{family}-{index:03}'
+                workspace.record_failure(self.db, '2026-01-01T00:00:00Z', 'lab.invalid', 'Demo',
+                                         workspace.failure_status(code))
+                row = workspace.failures(self.db)[0]
+                self.assertEqual(row['code'], code)
+                self.assertTrue(row['recoverable'] and row['affected'] and row['retry'])
+                self.assertFalse(row['saved'])
+        self.assertEqual(workspace.snapshots(self.db), [])

@@ -118,3 +118,54 @@ class ReviewPipeline(unittest.TestCase):
         for kind in ('objects', 'memberships', 'findings'):
             page = self.get(f'observations?before={second}&after={first}&kind={kind}')
             self.assertEqual([row['revision'] for row in page['quality_context']], [second, first])
+
+    def test_attempts_never_become_published_reviews(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from cashewf.cli.main import main
+        from cashewf.storage.audit import audit
+
+        original = self.get('collections')['items']
+        key = original[0]['id']
+        with workspace.connection(self.path) as db:
+            saved = json.loads(db.execute('SELECT payload FROM directory_revisions WHERE id=?', (key,)).fetchone()[0])
+        invalid = saved | {'identity_guid': 'invalid'}
+        args = ['--workspace', str(self.path), '-d', 'lab.invalid', '-u', 'Morgan']
+        errors = StringIO()
+        with patch('cashewf.cli.main.files'), patch('cashewf.cli.main._password', return_value='synthetic-only'), \
+                patch('cashewf.cli.main.serve') as serve, redirect_stderr(errors), \
+                patch('cashewf.cli.main.read_observations', side_effect=[invalid, KeyboardInterrupt(), saved]):
+            self.assertEqual(main(args), 1)
+            self.assertEqual(main(args), 130)
+            with patch.object(limits, 'MAX_BYTES', 1):
+                self.assertEqual(main(args), 1)
+            serve.assert_not_called()
+        response = self.get('collections')
+        self.assertNotIn('synthetic-only', errors.getvalue() + json.dumps(response))
+        self.assertEqual(response['items'], original)
+        self.assertEqual([item['category'] for item in response['failures']],
+                         ['resource', 'interruption', 'validation'])
+        self.assertTrue(all(not r['saved'] and r['reviews'] == 'skipped' and r['retry']
+                            for r in response['failures']))
+        self.assertTrue(audit(self.path)['ok'])
+        self.assertEqual(self.get('assessments?revision=' + key)['modules'][1]['review_count'], 1)
+
+    def test_declared_complete_to_report_and_paginated_history(self):
+        fixture = json.loads(Path('src/cashewf/application/membership.json').read_text())
+        fixture['collection']['coverage'] = 'complete'
+        revision = workspace.import_payload(self.path, workspace.validate(fixture))
+        decision = self.get('quality?revision=' + revision)
+        self.assertEqual(decision['decision'], 'ACCEPTED')
+        self.assertEqual(decision['completeness'], 'complete_within_scope')
+        self.assertTrue(decision['modules']['permissions']['eligible'])
+        report = self.get(f'export?revision={revision}&format=json')
+        self.assertEqual({'schema_version': report['schema_version'], **report['quality']}, decision)
+        self.assertEqual(report['assessments']['modules'][0]['review_count'], 1)
+        self.assertEqual(report['assessments']['modules'][1]['status'], 'skipped')
+        self.assertTrue(report['assessments']['modules'][1]['reason'])
+        self.assertEqual(self.get('collections?offset=2&limit=1')['total'], 3)
+        with workspace.connection(self.path) as db:
+            db.execute('DROP TRIGGER evidence_records_update')
+            db.execute("UPDATE evidence_records SET excerpt='{}' WHERE dir_id=?", (revision,))
+        ref = report['evidence'][0]['id']
+        self.assertEqual(self.get(f'evidence?revision={revision}&id={ref}', 500)['code'], 'CSH-ANALYSIS-001')

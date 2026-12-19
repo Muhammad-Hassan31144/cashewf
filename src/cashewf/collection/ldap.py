@@ -1,5 +1,5 @@
 """Read explicitly authorized AD objects over the authenticated LDAPS connection."""
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -136,8 +136,10 @@ def _optional_dns(raw, name, values=None):
     result = []
     for value in values:
         try:
-            result.append(_text(value, 2048))
-        except (ValueError, AttributeError):
+            result.extend(_decode_dns([value]))
+        except CollectionError:
+            if _decoding.get() is None:
+                raise
             _note('relationships', field, 'malformed')
     if result:
         _note('relationships', field, 'decoded' if len(result) == len(values) else 'partially_decoded')
@@ -212,7 +214,7 @@ def _read(
 
 def _raw(entry: dict) -> dict[str, list]:
     raw = entry.get('raw_attributes')
-    if type(raw) is not dict or any(type(key) is not str for key in raw):
+    if not isinstance(raw, Mapping) or any(type(key) is not str for key in raw):
         raise CollectionError('CSH-LDAP-003', 'Malformed attribute response.')
     attrs = {name.casefold(): values for name, values in raw.items()}
     if len(attrs) != len(raw):
@@ -320,8 +322,8 @@ def _decode_dns(values: list[bytes]) -> list[str]:
     result = []
     for value in values:
         try:
-            result.append(value.decode('utf-8'))
-        except (UnicodeDecodeError, AttributeError):
+            result.append(_text(value, 2048))
+        except (ValueError, AttributeError):
             raise CollectionError('CSH-LDAP-008', 'Malformed membership evidence. No scan was saved.') from None
     return result
 
@@ -345,8 +347,7 @@ def _ranged_page(raw: dict, attribute: str) -> tuple[list, int | None]:
         if any(name.startswith(key + ';range=') for name in raw):
             raise CollectionError('CSH-LDAP-008', 'Conflicting membership ranges.')
         if type(raw[key]) is not list:
-            _note('relationships', 'member', 'malformed')
-            return [], None
+            raise CollectionError('CSH-LDAP-008', 'Malformed membership list.')
         return list(raw[key]), None
     pattern = re.compile(re.escape(key) + r';range=(\d+)-(\d+|\*)')
     ranged = [(name, values) for name, values in raw.items() if name.startswith(key + ';range=')]
@@ -470,7 +471,7 @@ def rights_label(mask: int) -> str:
 
 def _record_descriptor(values, target, sds, diagnostic):
     if not values:
-        _note('permission_records', 'descriptor', 'unavailable')
+        _note('permission_records', 'descriptor', 'not_returned' if values is None else 'unavailable')
         diagnostic['unavailable'] += 1
     elif not isinstance(values, (list, tuple)) or len(values) != 1 or not isinstance(values[0], (bytes, bytearray)):
         _note('permission_records', 'descriptor', 'malformed')
@@ -604,6 +605,8 @@ def _group_links(records: list[dict], raw_by_id: dict, links: list[dict]) -> lis
             try:
                 dns = _parse_gplink(link)
             except CollectionError:
+                if _decoding.get() is None:
+                    raise
                 _note('gpo_links', 'link', 'malformed')
                 continue
             _note('gpo_links', 'link', 'decoded' if dns else 'observed_empty')
@@ -619,6 +622,7 @@ def _group_links(records: list[dict], raw_by_id: dict, links: list[dict]) -> lis
 
 def _gpo_metadata(obj: dict, raw: dict) -> dict:
     match = POLICY_CN.search(obj['dn'])
+    _note('gpos', 'metadata', 'decoded' if match else 'unsupported')
     return {
         'id': obj['id'],
         'policy_guid': match.group(1) if match else obj['name'],
@@ -805,7 +809,8 @@ def read_observations(
                 gpo_links = _group_links(records, raw_by_id, gpo_links)
                 gpos: list[dict] = []
                 if include_gpos:
-                    referenced = sorted({link['gpo_dn'] for link in gpo_links}, key=str.casefold)
+                    referenced = sorted({link['gpo_dn'].casefold(): link['gpo_dn']
+                                         for link in gpo_links}.values(), key=str.casefold)
                     seen_ids = {obj['id'] for obj in records}
                     for gpo_dn in referenced:
                         if not gpo_dn.casefold().endswith(',' + base.casefold()):
@@ -819,6 +824,7 @@ def read_observations(
                             continue
                         gpo = _observation(gpo_dn, entry, clock())
                         if gpo['type'] != 'gpo':
+                            _note('gpos', 'metadata', 'unsupported')
                             continue
                         if gpo['id'] not in seen_ids:
                             records.append(gpo)
@@ -929,6 +935,9 @@ def read_domain(
                 obj = _observation(entry['dn'], entry, clock())
                 if obj['id'] == domain_guid and obj['dn'].casefold() == base.casefold():
                     continue
+                if (obj['id'] == user['id'] and
+                        (obj['dn'].casefold() != user['dn'].casefold() or obj['type'] != 'user')):
+                    raise CollectionError('CSH-LDAP-004', 'Inconsistent account identity.')
                 if obj['id'] in seen_ids or obj['id'] == domain_guid:
                     raise CollectionError('CSH-LDAP-003', 'Conflicting directory object identity.')
                 records.append(obj)
@@ -958,7 +967,8 @@ def read_domain(
                                  controls=controls)
             if domain_entry is not None:
                 domain_obj = _observation(base, domain_entry, clock())
-                if domain_obj['id'] != domain_guid:
+                if (domain_obj['id'] != domain_guid or
+                        (domain_sid and domain_obj.get('sid') and domain_obj['sid'] != domain_sid)):
                     raise CollectionError('CSH-LDAP-004', 'Inconsistent domain identity.')
                 domain_obj['name'] = domain.casefold()
                 if domain_obj['id'] not in seen_ids:

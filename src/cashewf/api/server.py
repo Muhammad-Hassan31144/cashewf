@@ -19,8 +19,9 @@ import webbrowser
 
 from cashewf import limits
 from cashewf.application import discovery, catalogue, quality
-from cashewf.storage.workspace import connect
+from cashewf.storage.workspace import connect, connection
 from cashewf.storage.reader import Reader
+from cashewf.storage.audit import verify_projection
 
 ASSET = re.compile(r'/assets/[a-zA-Z0-9_.-]+')
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -71,6 +72,8 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
             return discovery.assessments(workspace, _id(params.get('revision', '')),
                                          int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT)))
         case '/api/evidence':
+            with connection(workspace) as db:
+                verify_projection(db, _id(params.get('revision', '')))
             return discovery.evidence(workspace, _id(params.get('revision', '')), _id(params.get('id', '')))
         case '/api/runs':
             revision = _id(params['revision']) if 'revision' in params else None
@@ -136,6 +139,8 @@ class _Buffer:
         chunk = value.encode('utf-8')
         if len(self.body) + len(chunk) > MAX_RESPONSE:
             raise ResponseLimit
+        if (len(self.body) >> 20) != ((len(self.body) + len(chunk)) >> 20):
+            limits.check()
         self.body.extend(chunk)
         return len(value)
 
@@ -256,7 +261,24 @@ def create_server(
                 for chunk in json.JSONEncoder(sort_keys=True, allow_nan=False).iterencode(data):
                     output.write(chunk)
                 body = output.body
+                limits.check()
             self._reply(body, status, 'application/json; charset=utf-8')
+
+        @limits.bounded
+        def _request(self, path, query):
+            if path == '/api/compare':
+                result = _dispatch(workspace, path, query)
+            else:
+                with self.server.reader.snapshot() as db:
+                    result = _dispatch(db, path, query)
+            _validate_response(path, query, result)
+            if path == '/api/export' and query.get('format') == ['csv']:
+                output = _Buffer()
+                discovery.report_csv(result, sink=output)
+                limits.check()
+                self._reply(output.body, 200, 'text/csv; charset=utf-8')
+            else:
+                self._json({'schema_version': 1, **result})
 
         def do_GET(self):
             authority = f'127.0.0.1:{self.server.server_port}'
@@ -281,18 +303,7 @@ def create_server(
                         self._error(401, 'Missing or invalid session token.')
                         return
                     query = parse_qs(target.query, keep_blank_values=True, max_num_fields=8, strict_parsing=True)
-                    if path == '/api/compare':
-                        result = _dispatch(workspace, path, query)
-                    else:
-                        with self.server.reader.snapshot() as db:
-                            result = _dispatch(db, path, query)
-                    _validate_response(path, query, result)
-                    if path == '/api/export' and query.get('format') == ['csv']:
-                        output = _Buffer()
-                        discovery.report_csv(result, sink=output)
-                        self._reply(output.body, 200, 'text/csv; charset=utf-8')
-                    else:
-                        self._json({'schema_version': 1, **result})
+                    self._request(path, query)
                     return
                 if path != '/' and not ASSET.fullmatch(path):
                     raise LookupError('unknown asset')

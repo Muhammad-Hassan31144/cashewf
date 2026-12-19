@@ -668,26 +668,44 @@ def record_failure(path, started_at, domain, account, status):
         db.execute('INSERT INTO scan_failures VALUES (?,?,?,?)', (started_at, domain, account, status))
 
 
+# Existing history stores one safe status per failed attempt. A single mapping
+# gives the terminal and reopened dashboard the same code and recovery advice.
+_FAILURES = {
+    'Authentication rejected': ('authentication', 'CSH-AUTH-002', 'Check the approved account.'),
+    'Authentication unavailable': ('authentication', 'CSH-AUTH-003', 'Check provider and policy.'),
+    'Provider unavailable': ('authentication', 'CSH-AUTH-001', 'Check the optional live provider installation.'),
+    'Connection failed': ('connection', 'CSH-AUTH-004', 'Check the endpoint and certificate.'),
+    'Observation validation failed': ('validation', 'CSH-INPUT-001', 'Check identity, scope and record formats.'),
+    'Save failed': ('persistence', 'CSH-ENV-002', 'Check workspace permissions and free space.'),
+    'Analysis failed': ('processing', 'CSH-ANALYSIS-001', 'Run cashewf audit before retrying.'),
+    'Interrupted': ('interruption', 'CSH-CORE-002', 'Retry when ready.'),
+    'Domain mismatch': ('validation', 'CSH-LDAP-001', 'Confirm the approved domain and controller.'),
+    'Collection failed': ('acquisition', 'CSH-LDAP-002', 'Check scope and connection.'),
+    'Malformed directory response': ('normalization', 'CSH-LDAP-003', 'Check the returned record formats.'),
+    'Unverified context': ('validation', 'CSH-LDAP-004', 'Verify the domain and collecting identity.'),
+    'Access denied': ('acquisition', 'CSH-LDAP-005', 'Confirm the authorized read scope.'),
+    'Pagination interrupted': ('acquisition', 'CSH-LDAP-006', 'Check page continuity before retrying.'),
+    'Evidence limit exceeded': ('resource', 'CSH-LDAP-007', 'Reduce the workload and retry.'),
+    'Evidence interrupted': ('normalization', 'CSH-LDAP-008', 'Check the affected source and retry.'),
+    'Configuration failed': ('configuration', 'CSH-CONFIG-001', 'Check the installed catalogue.'),
+}
+
+
+def failure_status(code: str) -> str:
+    return next((label for label, fields in _FAILURES.items() if fields[1] == code), 'Collection failed')
+
+
 def failure_context(status: str) -> dict:
-    groups = {
-        'Authentication rejected': ('authentication', 'CSH-AUTH-002', 'Check the approved account.'),
-        'Authentication unavailable': ('authentication', 'CSH-AUTH-003', 'Check provider and policy.'),
-        'Connection failed': ('connection', 'CSH-AUTH-004', 'Check the endpoint and certificate.'),
-        'Observation validation failed': ('validation', 'CSH-INPUT-001', 'Check identity, scope and record formats.'),
-        'Save failed': ('persistence', 'CSH-ENV-002', 'Check workspace permissions and free space.'),
-        'Analysis failed': ('processing', 'CSH-ANALYSIS-001', 'Run cashewf audit before retrying.'),
-        'Interrupted': ('interruption', 'CSH-CORE-002', 'Retry when ready.'),
-        'Evidence interrupted': ('normalization', 'CSH-LDAP-008', 'Check the affected source and retry.'),
-        'Access denied': ('acquisition', 'CSH-LDAP-005', 'Confirm the authorized read scope.'),
-    }
-    if 'limit' in status:
+    if status not in _FAILURES and 'limit' in status:
         category, code, retry = 'resource', 'CSH-LIMIT-001', 'Reduce the workload and retry.'
     else:
-        category, code, retry = groups.get(status, ('acquisition', 'CSH-LDAP-002', 'Check scope and connection.'))
+        category, code, retry = _FAILURES.get(status, _FAILURES['Collection failed'])
     affected = {'validation': 'Identity, scope or records', 'processing': 'Saved analysis',
                 'persistence': 'Workspace', 'authentication': 'Account verification',
-                'connection': 'Directory session', 'normalization': 'Incomplete evidence'}
-    return dict(affected=affected.get(category, 'Requested observation'), code=code, phase='processing' if category == 'processing' else 'input',
+                'connection': 'Directory session', 'normalization': 'Incomplete evidence',
+                'configuration': 'Collection catalogue'}
+    return dict(affected=affected.get(category, 'Requested observation'), code=code,
+                phase='processing' if category == 'processing' else 'input',
                 category=category, saved=False, recoverable=True, operation='observation',
                 retry=retry, reviews='skipped')
 
@@ -698,7 +716,7 @@ def failures(path, *, offset=0, limit=-1):
             return []
         cursor = db.cursor()
         cursor.row_factory = sqlite3.Row
-        return [dict(row, **failure_context(row['status']), completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted')
+        return [dict(row, **failure_context(row['status']), completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted', 'Pagination interrupted')
                      else 'unavailable') for row in cursor.execute(
             'SELECT started_at,requested_domain,requested_account,status FROM scan_failures '
             'ORDER BY rowid DESC LIMIT ? OFFSET ?', (limit, offset)

@@ -108,6 +108,10 @@ def _dashboard(args) -> int:
             saved_run = discovery.save_scan(path, data, decoding=decoding)
         except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
                 ValueError, RuntimeError) as exc:
+            if isinstance(exc, catalogue.CatalogueError):
+                print('CSH-CONFIG-001: No new observation saved. Reviews skipped. Check the installed catalogue.',
+                      file=sys.stderr)
+                return 1
             if isinstance(exc, ValueError) and not publishing and not isinstance(exc, limits.LimitError):
                 print('CSH-INPUT-001: No observation saved. Reviews skipped. Check the domain, account, controller, object DNs and trust file.',
                       file=sys.stderr)
@@ -115,17 +119,12 @@ def _dashboard(args) -> int:
             status = 'Save failed' if publishing else 'Collection failed'
             limit = isinstance(exc, ValueError) and 'record limit' in str(exc)
             if isinstance(exc, AuthenticationError):
-                status = {
-                    'CSH-AUTH-002': 'Authentication rejected',
-                    'CSH-AUTH-004': 'Connection failed',
-                }.get(exc.result.code, 'Authentication unavailable')
-            elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-005':
-                status = 'Access denied'
+                status = workspace.failure_status(exc.result.code)
+            elif isinstance(exc, CollectionError):
+                status = workspace.failure_status(exc.code)
             elif isinstance(exc, limits.LimitError):
                 status = str(exc)
-            elif isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-008':
-                status = 'Evidence interrupted'
-            elif limit or (isinstance(exc, CollectionError) and exc.code == 'CSH-LDAP-007'):
+            elif limit:
                 status = 'Evidence limit exceeded'
             elif isinstance(exc, KeyboardInterrupt):
                 status = 'Interrupted'
@@ -134,14 +133,15 @@ def _dashboard(args) -> int:
             elif publishing and isinstance(exc, RuntimeError):
                 status = 'Analysis failed'
             failure = workspace.failure_context(status)
-            if status == 'Observation validation failed':
+            if publishing and status == 'Observation validation failed':
                 decision = quality.decide(data, 'ldaps_base')
                 affected = [key for key, row in decision['categories'].items()
                             if row['state'] in ('malformed', 'missing') and
                             (row['state'] == 'malformed' or key == 'objects')]
                 print('CSH-INPUT-001 · Check ' + (', '.join(affected) or 'identity, scope and provenance'),
                       file=sys.stderr)
-            print(f"{failure['category']} · No new observation saved. Reviews skipped. {failure['retry']}",
+            print(f"{failure['code']} · {failure['phase']} · {failure['category']} · {failure['affected']}. "
+                  f"No new observation saved. Reviews skipped. {failure['retry']}",
                   file=sys.stderr)
             try:
                 workspace.record_failure(path, started, args.scan_domain, args.scan_user, status)
@@ -150,7 +150,7 @@ def _dashboard(args) -> int:
             if isinstance(exc, limits.LimitError):
                 raise
             if publishing and limit:
-                print('CSH-INPUT-001: Evidence limit exceeded. No new scan was saved.', file=sys.stderr)
+                print(f"{failure['code']}: Evidence limit exceeded. No new scan was saved.", file=sys.stderr)
                 return 2
             if publishing and isinstance(exc, (ValueError, RuntimeError)):
                 print(f"{failure['code']}: {status}. No new scan was saved.", file=sys.stderr)

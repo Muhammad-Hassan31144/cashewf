@@ -332,8 +332,11 @@ def compare(path, before, after):
                 status = 'unevaluable'
             elif old and new and old['rule_version'] != new['rule_version']:
                 status = 'different_catalogue_versions'
-            elif not old or not new:
-                absent = first if not old else second
+            elif not old or not new or not old['review_only'] or not new['review_only']:
+                # An observed group can have lost just one effect. Apply the
+                # same gap checks as for a wholly absent review group.
+                newly_flagged = bool(new and new['review_only'])
+                absent = first if newly_flagged else second
                 gaps = set(absent['limitations'])
                 incomplete = gaps.intersection({'inventory_truncated', 'requested_objects_missing',
                                                 sources[key[0]] + '_decode_gaps'})
@@ -341,11 +344,7 @@ def compare(path, before, after):
                     incomplete |= gaps.intersection({'malformed_descriptors', 'unavailable_descriptors',
                                                      'unresolved_permissions_unresolved'})
                 status = ('unevaluable' if incomplete else
-                          'newly_observed' if new else 'no_longer_observed')
-            elif not old['review_only']:
-                status = 'newly_observed'
-            elif not new['review_only']:
-                status = 'no_longer_observed'
+                          'newly_observed' if newly_flagged else 'no_longer_observed')
             else:
                 status = 'persisting' if old_evidence[old['id']] == new_evidence[new['id']] else 'changed_evidence'
             context['items'].append(dict(rule_id=key[0], status=status, before=old, after=new))
