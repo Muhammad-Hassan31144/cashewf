@@ -2,7 +2,7 @@
 
 [Product, diagrams, contracts and test gates](docs/product.md) govern the work. Baseline f86f6e1 on release/hardening. The maintainer superseded historical sequencing with Input → Processing → Output. Approved permission evidence consistency and subsequently D1 policy link integrity. Both remain review-only. No migration. Approved only tailwindcss and @tailwindcss/vite 4.1.18 as direct build dependencies. Keep the native reader and scope unchanged. No deployment, publishing or client data.
 
-See [gap closure from 2fb28e7](#gap-closure-from-2fb28e7) for the current results. Earlier reviews below preserve what was verified at each milestone.
+See [functional completion from 036b88f](#functional-completion-from-036b88f) for the current results. Earlier reviews below preserve what was verified at each milestone.
 
 ## Functional verification at 83b4b7a and review corrections
 
@@ -153,3 +153,37 @@ The existing catalogue validates diagnostic field names and shared row shapes. C
 **I.3a–b, I.4b, I.5b, II.4b, III.1a–b and III.5a** — 166 source unit and 15 HTTP/TLS integration tests passed. Added precise failure status mapping across terminal and history, at/below/above time and aggregate checks, paired non-request states, and a guard against treating a lost permission effect as a cleared flag when a related decoding loss is known. Scoped evidence requests now validate the projection even on first access. Response encoding shares the operation deadline and checks memory at MiB boundaries. Tested rejected, interrupted and over-budget CLI attempts against existing observations through HTTP, and a complete fixture through export. An initial test compared the outer API version to a nested quality object. Corrected it to check the version at the envelope and all quality fields together.
 
 **II.5, III.2, III.3b–d, III.4, III.5a–c** — Installed Chrome smoke tests passed at 390 and 1360 px. Captured 28 screenshots. Performed keyboard and focus checks, switched themes, checked reduced motion and verified failed-download feedback by lowering the test server's byte budget. Improved the mobile failure table after inspecting the first screenshot. The 1,000-object browser fixture advanced graph pages, inspected later membership and finding pages independently and opened a one-node neighborhood with its recorded edge. The graph still uses Cytoscape and limits display independently of scope. The dashboard reads paged collection summaries, displays field counts, evidence and rule provenance, and compares both sides with coverage. Initial clean npm ci was blocked when esbuild tried to run its self-check. The approved offline rerun in the temporary copy succeeded.
+
+### Installed acceptance at 37dfcf5
+
+[VERIFIED] New closures against unchanged acceptance criteria are I.1a, I.3a, I.3b, I.4b, I.5b, II.1b, II.5, III.1a, III.1b, III.3b, III.3c, III.4, III.5a and III.5c. The [35-row matrix](TODO.md) now has 10 verified Input, 10 verified Processing and 13 verified Output requirements. I.1b is BLOCKED for lack of an authorized reference directory. III.6b is IMPLEMENTED without the full platform matrix. No product-wide release acceptance. No new dependency, migration, rule, collection operation or payload version.
+
+|Synthetic acceptance scenarios|Actual checks|
+|---|---|
+|1, 16 first startup and offline reopening|Installed browser with a new private workspace, demo, reopen, sessions and no external HTTP|
+|2, 3 complete and limited evidence|Declared complete fixture through quality, controls and export. Native mock optional losses through history, quality and eligibility. Browser field counts and coverage|
+|4–6 invalid critical evidence, interruption and budgets|test_review_pipeline exercises failed CLI attempts, no new results, retained prior findings via HTTP and audit. test_input_completion checks rollback, bounded resources and code preservation. Installed failure and limit displays|
+|7–9 same domain, different collectors, different domains|test_processing_completion, dashboard, directory_diff and browser history fixture check same-name separation, conflicting stable IDs, filtering and visibility warnings|
+|10–13 unresolved, conflicting, failed and historical assessments|policy_review, processing_completion and review_pipeline check revision-bound excerpts, version differences, isolated failures, tampering and partial effects. Browser checks the Evidence and Compare views|
+|14 large workspaces|HTTP traversed edges beyond 100. Browser paged through 999 memberships and 1,099 findings and focused a recorded neighborhood. Benchmarks through 10,000 objects|
+|15 reports|Installed JSON and CSV downloads, scoped excerpt IDs, UTF-8 boundaries, failure before partial output, injected low-cap error and successful retry with normal limits|
+|17 compatibility|Mixed native v1–4 and fixture history, populated migration, rollback and audit tests. Created a demo with the 036b88f wheel, reopened using this wheel, compared unchanged database hash and byte-identical legacy run export|
+
+**Build and tests.** Ubuntu 26.04.1 x86_64, Python 3.14.4, SQLite 3.46.1, Node 22.22.1, Vite 7.3.8 and Chrome 159.0.8154.58. The locked offline clean frontend build matched the packaged assets. Built the sdist from a clean tracked-file copy plus those compiled assets and built the wheel from that archive with --no-index --no-deps --no-build-isolation. All 35 packaged files matched the source archive and working files. Verified no private dev directory, node_modules or databases. Workspace and CLI ran with the venv bin as the entire PATH. Doctor, demo, audit, quality and assessments passed. No runtime Node or npm. Standard discovery ran 166 unit and 15 integration cases both from source and against the installed wheel, including the original 150 and ten. Integration tests used the existing optional ldap3 2.9.1 provider on the test path. Two pyasn1 deprecation warnings remain. A bad-catalogue diagnostic is expected in the negative test. Chrome ran through the external Node test driver and captured 28 images. Keyboard, responsive layout, focus visibility, theme switching, Escape, reduced motion and error feedback were exercised. Full screen-reader testing remains UNTESTED.
+
+Local artifacts in `dist/functional-completion/` contain only the tested development builds and synthetic screenshots. Wheel SHA-256 `1ec05b551366011ac28a3addf083df174d567f0ad9ab9f09425dc22f9b08a894` (321,404 bytes). Source archive SHA-256 `8c70c800d98562565370b166aac3e6440110c38a85c07f6335abad9693424ee5`. These are the exact build inputs and output. Final measurement and ledger entries were added after packaging.
+
+### III.6c regression results
+
+[Raw samples](docs/benchmark.json) under functional_completion use the same partial v3 topology, three separate workers and three Chrome trials per size as gap_closure. The dashboard has already validated its selected observation. Graph HTTP requests 100 edges, Chrome opens 12 and inspects a text node. Integrity checks remain enabled. No cold-start work or inference.
+
+|Objects|Graph HTTP ms before → final|Opening ms before → final|Inspection ms before → final|
+|---:|---:|---:|---:|
+|100|6.69 → 4.48|382 → 360|50 → 50|
+|1,000|38.86 → 26.29|381 → 358|50 → 50|
+|5,000|176.55 → 119.79|398 → 363|67 → 50|
+|10,000|362.71 → 299.12|410 → 372|67 → 67|
+
+All three graph medians remain below their targets. At 10,000 objects, quality took 43.46 ms versus 51.33. Ingestion increased from 561.34 to 636.18 ms, saved analysis from 244.13 to 304.08 ms, control evaluation from 744.12 to 1,062.56 ms and assessments HTTP from 883.57 to 888.79 ms. Database bytes stayed at 30,089,216 and median peak RSS was 151,868 KiB versus 155,772. Two earlier local builds in this pass showed different control and HTTP timings. Three trials do not establish the cause. Keep these regressions visible. No performance claims about concurrent workloads or other topologies.
+
+**UNTESTED / blocked** — Authorized domain comparison requires the separate [lab procedure](README.md#authorized-ad-lab-checks) with known scope, identity and reference data. Python 3.12 and 3.13, other target Linux environments and hosted CI evidence were unavailable. D2–D5 remain proposals. The original definitions and proposed boundaries are together in the [control review](docs/functional-review.md#proposed-controls-for-maintainer-review-only). No push, merge or publication. Tracked changes are listed by `git diff --name-status 036b88f HEAD`. Ignored memory updated locally.
