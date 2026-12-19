@@ -17,5 +17,5 @@ cashewf = "cashewf.cli.main:main"
 where = ["src"]
 [tool.setuptools.package-data]
 "cashewf.storage" = ["schema.sql"]
-"cashewf.application" = ["membership.json", "collection.json"]
+"cashewf.application" = ["membership.json", "collection.json", "controls.json", "controls.md"]
 "cashewf.api" = ["ui/index.html", "ui/assets/*"]

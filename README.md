@@ -306,3 +306,5 @@ Original Cashewf material is GPL-3.0-only. See LICENSE and NOTICE. Third-party m
 ## Product architecture
 
 See the [three-phase contracts and acceptance tests](docs/product.md) and [implementation record](codex-working-so-far.md).
+
+The [permission consistency review](src/cashewf/application/controls.md) compares effects within one observation. Opposing effects are informational. The control retains both records and makes no effective-access or vulnerability determination.

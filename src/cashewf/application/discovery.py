@@ -5,10 +5,11 @@ import io
 import hashlib
 import json
 from pathlib import Path
-import uuid
+from cashewf.application import assessment
+from cashewf.storage.audit import verify_projection
 
 from cashewf.diff.membership import compare
-from cashewf.diff.directory import compare_directory
+from cashewf.diff.directory import compare_directory, comparable_context, conflicts, domain_key
 from cashewf.identities import history
 from cashewf.storage.workspace import connect, connection, init, insert_revision, validate_live
 
@@ -71,30 +72,13 @@ def _permission_findings(
 ) -> list[dict]:
     origins = {result['identity']: result['coverage'] for result in results}
     critical = set(critical_assets)
-    with connection(path) as db:
-        rows = db.execute(
-            "SELECT e.id,e.excerpt,d.domain_id FROM evidence_records e "
-            "JOIN directory_revisions d ON d.id=e.dir_id WHERE e.dir_id=? "
-            "AND json_type(e.excerpt, '$.permission')='text' ORDER BY e.id", (revision,)
-        ).fetchall()
-        known = {row[0] for row in db.execute(
-            'SELECT object_id FROM ad_objects WHERE dir_id=?', (revision,))}
     subjects = {}
-    for evidence_id, excerpt, domain in rows:
-        record = json.loads(excerpt)
-        # Unresolved trustee SIDs cannot be attributed to an assessed principal.
-        # They remain evidence, but they are not findings about a principal.
-        if set(record) != {'principal', 'target', 'permission', 'effect'}:
-            continue
-        # Live records already carry observed objectGUIDs. Synthetic fixtures
-        # use fixture-local labels and need the stable UUIDv5 projection.
-        origin = (record['principal'] if record['principal'] in known
-                  else str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['principal'])))
-        if origin not in origins:
-            continue
-        target = (record['target'] if record['target'] in known
-                  else str(uuid.uuid5(uuid.NAMESPACE_DNS, domain + ':' + record['target'])))
-        subjects.setdefault((origin, target, record['permission']), []).append((record['effect'], evidence_id))
+    with connection(path) as db:
+        for record in assessment.permission_rows(db, revision):
+            origin = record['principal']
+            if origin in origins:
+                key = (origin, record['target'], record['permission'])
+                subjects.setdefault(key, []).append((record['effect'], record['evidence_id']))
     findings = []
     for (origin, target, permission), records in sorted(subjects.items()):
         effects = sorted({effect for effect, _ in records})
@@ -144,6 +128,37 @@ def analyze(path: PathLike, selection: str, rule_id: str = DEFAULT_RULESET, *, t
     return history.save_once(path, 'analysis', [revision, selection, rule_id], payload, membership=run)
 
 
+def _validated_run(path: PathLike, run_id: str) -> dict:
+    """Rebuild expected findings from the sealed source before publishing claims."""
+    with connection(path) as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        run = history.load_once(db, 'analysis', run_id)
+        revision = run['dir_id']
+        verify_projection(db, revision)
+        selection = history.load(db, 'set', run['identity_id'])
+        rule = _rule(db, run['ruleset_id'])
+        membership = history.prepare_membership(db, run['identity_id'], selection)
+        inputs = history.encode([revision, run['identity_id'], run['ruleset_id']])
+        if (selection['revision'] != revision or membership != history.load(db, 'run', run['membership_run'])
+                or not db.execute('SELECT 1 FROM analysis_inputs WHERE record_id=? AND inputs=?',
+                                  (run_id, inputs)).fetchone()):
+            raise RuntimeError('inconsistent analysis inputs')
+        expected = _findings(membership['results'], rule['critical_asset_ids'])
+        expected.extend(_permission_findings(db, revision, membership['results'], rule['critical_asset_ids']))
+        if (len({item['fingerprint'] for item in expected}) != len(expected)
+                or sorted(expected, key=lambda item: item['fingerprint']) != run['findings']):
+            raise RuntimeError('inconsistent findings')
+        # Keep historical hashes intact. Correct the legacy fixture-specific
+        # display label for a verified native observation.
+        if db.execute("SELECT 1 FROM directory_revisions WHERE id=? AND source='ldaps_base'",
+                      (revision,)).fetchone():
+            for item in run['findings']:
+                if item['rule_id'] == 'permission-evidence':
+                    item['limitations'] = ['Direct recorded effects only. Effective access is unknown.']
+        return run
+
+
 def run_summary(path: PathLike, run_id: str) -> dict:
     run = history.load_once(path, 'analysis', run_id)
     return {'id': run_id, **{field: value for field, value in run.items() if field != 'findings'}}
@@ -170,7 +185,7 @@ def findings(
 ) -> dict:
     if status not in (None, 'observed', 'unknown'):
         raise ValueError('unsupported finding status')
-    run = history.load_once(path, 'analysis', run_id)
+    run = _validated_run(path, run_id)
     rows = [
         {'id': row['fingerprint'], 'run_id': run_id, **row}
         for row in run['findings']
@@ -194,7 +209,7 @@ def evidence(path: PathLike, revision: str, evidence_id: str) -> dict:
 
 
 def inspect(path: PathLike, run_id: str, finding_id: str) -> dict:
-    run = history.load_once(path, 'analysis', run_id)
+    run = _validated_run(path, run_id)
     for finding in run['findings']:
         if finding['fingerprint'] == finding_id:
             try:
@@ -207,7 +222,7 @@ def inspect(path: PathLike, run_id: str, finding_id: str) -> dict:
 
 
 def export_run(path: PathLike, run_id: str) -> dict:
-    run = history.load_once(path, 'analysis', run_id)
+    run = _validated_run(path, run_id)
     references = sorted({ref for finding in run['findings'] for ref in finding['evidence_ids']})
     try:
         records = [evidence(path, run['dir_id'], ref) for ref in references]
@@ -218,6 +233,8 @@ def export_run(path: PathLike, run_id: str) -> dict:
 
 def collections(path: PathLike, revision: str | None = None) -> list[dict]:
     with closing(connect(path)) as db:
+        db.execute('BEGIN')
+        ambiguous = conflicts(db)
         rows = db.execute(
             "SELECT d.id,d.domain_id,d.source,c.coverage,CASE WHEN d.source='ldaps_base' THEN d.payload END, "
             "json_array_length(d.payload,'$.relationships'),json_array_length(d.payload,'$.permission_records'), "
@@ -236,9 +253,7 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
         diagnostic = metadata.get('diagnostics', {})
         partial = (metadata.get('not_observed') or metadata.get('inventory', {}).get('truncated')
                    or diagnostic.get('malformed') or diagnostic.get('unavailable'))
-        domain_key = 'synthetic:' + domain if source == 'synthetic_fixture' else metadata.get(
-            'domain_guid', 'unverified:' + key
-        )
+        correlation = domain_key(key, domain, source, metadata, ambiguous)
         name = next((obj['name'] for obj in metadata.get('objects', []) if obj['id'] == identity), None)
         collections.append(dict(
             # An omitted input is unknown. Zero means an explicitly empty list.
@@ -247,7 +262,8 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             unresolved_permissions=unresolved_permissions,
             gpo_links=gpo_links, gpos=gpos,
             status=('Imported' if not metadata else 'Partial' if partial else 'Completed within scope'),
-            id=key, domain_id=metadata.get('domain', domain), domain_key=domain_key,
+            id=key, domain_id=metadata.get('domain', domain), domain_key=correlation,
+            domain_guid=metadata.get('domain_guid'), identity_conflict=correlation.startswith('conflict:'),
             identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
             domain_sid=metadata.get('domain_sid'),
             trust_source=diagnostic.get('trust_source', 'unknown'),
@@ -346,7 +362,7 @@ def _objects(path: PathLike, revision: str) -> dict:
 
 
 def identities(path: PathLike, run_id: str) -> list[dict]:
-    run = history.load_once(path, 'analysis', run_id)
+    run = _validated_run(path, run_id)
     source = history.load(path, 'run', run['membership_run'])
     names = _objects(path, run['dir_id'])
     return [{'id': result['identity'], 'name': names[result['identity']]} for result in source['results']]
@@ -355,7 +371,7 @@ def identities(path: PathLike, run_id: str) -> list[dict]:
 def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permissions=False) -> dict:
     if not 1 <= limit <= LIMIT:
         raise ValueError('invalid graph limit')
-    run = history.load_once(path, 'analysis', run_id)
+    run = _validated_run(path, run_id)
     source = history.load(path, 'run', run['membership_run'])
     result = next((result for result in source['results'] if result['identity'] == origin), None)
     if result is None:
@@ -381,7 +397,7 @@ def graph(path: PathLike, run_id: str, origin: str, limit: int = LIMIT, *, permi
 
 
 def difference(path: PathLike, before: str, after: str) -> dict:
-    a, b = (history.load_once(path, 'analysis', key) for key in (before, after))
+    a, b = (_validated_run(path, key) for key in (before, after))
     changed = [key for key in ('dir_id', 'identity_id', 'ruleset_id') if a[key] != b[key]]
     # Existing identity sets are bound to a directory revision. Compare the
     # stable assessed principals to distinguish a rebind from a selection change.
@@ -392,21 +408,9 @@ def difference(path: PathLike, before: str, after: str) -> dict:
     if len(changed) > 1:
         return {'status': 'not_comparable', 'changed_dimensions': changed,
                 'reason': 'Multiple input dimensions changed.', 'changes': []}
-    if changed == ['dir_id']:
-        with closing(connect(path)) as db:
-            scopes = []
-            for item in (a, b):
-                domain, source, payload = db.execute(
-                    'SELECT domain_id,source,payload FROM directory_revisions WHERE id=?', (item['dir_id'],)
-                ).fetchone()
-                data = json.loads(payload)
-                if source == 'ldaps_base' and not data.get('domain_guid'):
-                    domain = 'unverified:' + item['dir_id']
-                scopes.append((domain, source, data.get('identity_guid'),
-                               sorted(dn.casefold() for dn in data.get('scope', []))))
-        if scopes[0] != scopes[1]:
-            return {'status': 'not_comparable', 'changed_dimensions': changed,
-                    'reason': 'Directory domain, observation source, or selected scope differs.', 'changes': []}
+    if changed == ['dir_id'] and not comparable_context(path, a['dir_id'], b['dir_id']):
+        return {'status': 'not_comparable', 'changed_dimensions': changed,
+                'reason': 'Domain identity, collector or observation scope differs.', 'changes': []}
     return {'status': 'comparable', 'changed_dimensions': changed,
             'changes': _finding_changes(a['findings'], b['findings'], changed)}
 
@@ -469,7 +473,7 @@ def _scan_findings(path, revision):
     if not default:
         return None
     selected = next((r for r in default if r['trigger'] == 'scan'), default[-1])
-    return history.load_once(path, 'analysis', selected['id'])['findings']
+    return _validated_run(path, selected['id'])['findings']
 
 
 def overview(path, revision):
@@ -526,7 +530,7 @@ def report(path, revision):
         'domain_id', 'identity_name', 'identity_guid', 'started_at', 'ended_at', 'source', 'status', 'coverage',
         'membership_records', 'permission_records',
     )}
-    context['domain_guid'] = scan['domain_key'] if scan['identity_guid'] else None
+    context['domain_guid'] = scan['domain_guid']
     with connection(path) as db:
         records = db.execute(
             'SELECT object_id,name,type,dn,sid FROM ad_objects WHERE dir_id=? ORDER BY object_id', (revision,)

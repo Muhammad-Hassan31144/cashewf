@@ -5,21 +5,53 @@ import json
 from cashewf.storage.workspace import connect
 
 
-def compare_directory(path, before, after):
-    def load(db, revision):
-        row = db.execute('SELECT d.domain_id,d.source,c.coverage,d.payload FROM directory_revisions d JOIN collection_context c ON c.dir_id=d.id WHERE d.id=?', (revision,)).fetchone()
-        if row is None:
-            raise ValueError('unknown revision')
-        objects = {r[0]: dict(zip(('fixture_id','name','type','sid','dn','evidence_id'),r[1:])) for r in db.execute('SELECT object_id,fixture_id,name,type,sid,dn,evidence_id FROM ad_objects WHERE dir_id=?',(revision,))}
-        edges = {(r[0],r[1],r[2]):r[3] for r in db.execute('SELECT source_id,target_id,kind,evidence_id FROM relationships WHERE dir_id=?',(revision,))}
-        data = json.loads(row[3]) if row[1] == 'ldaps_base' else {}
-        scope = sorted(dn.casefold() for dn in data.get('scope', []))
-        domain = row[0]
-        if row[1] == 'ldaps_base' and not data.get('domain_guid'):
-            domain = 'unverified:' + revision
-        return (domain, row[1], row[2], scope, data.get('identity_guid')), objects, edges
+def conflicts(db) -> set[str]:
+    """A GUID with contradictory observed SIDs cannot anchor a shared history."""
+    return {row[0] for row in db.execute(
+        "SELECT domain_id FROM directory_revisions WHERE source='ldaps_base' "
+        "AND json_extract(payload,'$.domain_guid') IS NOT NULL GROUP BY domain_id "
+        "HAVING count(DISTINCT json_extract(payload,'$.domain_sid'))>1"
+    )}
+
+
+def domain_key(revision: str, domain: str, source: str, data: dict, ambiguous: set[str]) -> str:
+    if source == 'synthetic_fixture':
+        return 'synthetic:' + domain
+    if not data.get('domain_guid'):
+        return 'unverified:' + revision
+    if domain in ambiguous:
+        return 'conflict:' + revision
+    return domain
+
+
+def observation_context(db, revision: str, ambiguous: set[str]) -> tuple:
+    row = db.execute('SELECT d.domain_id,d.source,c.coverage,d.payload FROM directory_revisions d '
+                     'JOIN collection_context c ON c.dir_id=d.id WHERE d.id=?', (revision,)).fetchone()
+    if row is None:
+        raise ValueError('unknown revision')
+    domain, source, coverage, payload = row
+    data = json.loads(payload)
+    scope = sorted(dn.casefold() for dn in data.get('scope', []))
+    return domain_key(revision, domain, source, data, ambiguous), source, coverage, scope, data.get('identity_guid')
+
+
+def comparable_context(path, before: str, after: str) -> bool:
     with closing(connect(path)) as db:
         db.execute('BEGIN')
+        ambiguous = conflicts(db)
+        left, right = (observation_context(db, key, ambiguous) for key in (before, after))
+        return left[:2] == right[:2] and left[3:] == right[3:]
+
+
+def compare_directory(path, before, after):
+    def load(db, revision):
+        context = observation_context(db, revision, ambiguous)
+        objects = {r[0]: dict(zip(('fixture_id','name','type','sid','dn','evidence_id'),r[1:])) for r in db.execute('SELECT object_id,fixture_id,name,type,sid,dn,evidence_id FROM ad_objects WHERE dir_id=?',(revision,))}
+        edges = {(r[0],r[1],r[2]):r[3] for r in db.execute('SELECT source_id,target_id,kind,evidence_id FROM relationships WHERE dir_id=?',(revision,))}
+        return context, objects, edges
+    with closing(connect(path)) as db:
+        db.execute('BEGIN')
+        ambiguous = conflicts(db)
         a,x,e = load(db,before)
         b,y,f = load(db,after)
     same_domain = a[:2] == b[:2]

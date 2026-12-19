@@ -85,3 +85,31 @@ def collection(raw: bytes | None = None) -> dict[str, dict]:
         definitions[key] = entry
     require(definitions.keys() == _BINDINGS.keys())
     return definitions
+
+
+def controls(raw: bytes | None = None) -> list[dict]:
+    available = collection()
+    rules = document('controls', raw)
+    text_fields = {'title', 'description', 'rationale', 'false_positives', 'impact', 'remediation'}
+    for rule in rules:
+        require(set(rule) == text_fields | {'id', 'version', 'categories', 'requires', 'source', 'subject',
+                'group_by', 'operator', 'field', 'expected', 'severity', 'confidence', 'reference'})
+        require(all(prose(rule[k]) for k in text_fields))
+        require(type(rule['version']) is int and rule['version'] == 1)
+        require(type(rule['expected']) is int and rule['expected'] >= 1)
+        require(type(rule['source']) is str and rule['source'] in available)
+        spec = available[rule['source']]
+        require(rule['requires'] == [*spec['depends_on'], rule['source']])
+        require(type(rule['group_by']) is list and bool(rule['group_by']))
+        require(all(type(k) is str and k in spec['required'] for k in rule['group_by']))
+        require(rule['subject'] in rule['group_by'] and rule['field'] not in rule['group_by'])
+        require(rule['reference'] == 'controls.md#' + rule['id'])
+        # Only this semantic binding has been reviewed. The interpreter has no
+        # rule IDs or directory-specific predicates.
+        require(rule['id'] == 'permission-effect-consistency' and rule['source'] == 'permission_records'
+                and rule['categories'] == ['user', 'computer', 'group'] and rule['subject'] == 'principal'
+                and rule['group_by'] == ['principal', 'target', 'permission']
+                and rule['operator'] == 'max_distinct' and rule['expected'] == 1
+                and rule['field'] == 'effect' and rule['severity'] == 'informational'
+                and rule['confidence'] == 'direct')
+    return rules

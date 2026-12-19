@@ -34,7 +34,7 @@ Paths under src/cashewf unless qualified. Grouped files share the cited behavior
 
 - [x] Define architecture, ERD, workflow, contracts and matrix. Baseline unit suite passed 103 tests.
 - [x] I. Catalogue preflight, category validation, atomic publication and reproducible decisions.
-- [ ] II. Identity conflicts, validated evidence, versioned defensive rule and deterministic module outcomes.
+- [x] II. Identity conflicts, validated evidence, versioned defensive rule and deterministic module outcomes.
 - [ ] III. Shared CLI/API, React views, themes, graph, reports and installed verification.
 
 ### Input milestone
@@ -42,3 +42,9 @@ Paths under src/cashewf unless qualified. Grouped files share the cited behavior
 [VERIFIED] Added packaged collection.json, catalogue.py and quality.py. Preflight runs before CLI credentials and native reads. Both sources pass the canonical publication gate. New native payload v4 carries optional evidence diagnostics and trust provenance. It needs this reader, with no SQLite migration. Existing v1–3 records remain readable. No change to what is requested over the network. Descriptor failures reduce coverage. Rejected canonical records abort the transaction. Missing older evidence cannot establish request intent. Counts cover known parse failures, not every unsupported descriptor feature. The adapter still owns protocol fields and queries.
 
 PYTHONPATH=src python3 -m unittest discover -s tests/unit -q passed 108 tests, including five new quality tests. No live traffic. The release branch already contained scoped and inventory modes.
+
+### Processing milestone
+
+[VERIFIED] controls.json and controls.md define one approved informational predicate. assessment.py groups records through a source adapter and an operator registry. A mismatch is review-only. The interpreter returns evidence IDs and validates its results independently of saved analysis selection. Discovery reuses the adapter and rechecks stored findings against reconstructed projections. A GUID associated with conflicting domain SIDs isolates all affected observations, including records without a SID. Comparison does not infer a deletion. Review is computed on demand and leaves immutable history unchanged.
+
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/unit -q passed 115 tests. The first new conflict test included the setup fixture as a third domain. Restricted its selection to native-shaped observations, then reran. Mutation tests cover broken evidence, invalid rules and suppressed outputs. Projection replay adds CPU and memory cost proportional to the selected revision and identity set. Large-scale performance is unmeasured.

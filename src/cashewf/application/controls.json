@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "definitions": [
+    {
+      "id": "permission-effect-consistency",
+      "version": 1,
+      "title": "Permission evidence consistency",
+      "description": "Compare recorded effects for each principal, target and permission label.",
+      "rationale": "Opposing effects need context before a reviewer can interpret the record.",
+      "categories": ["user", "computer", "group"],
+      "requires": ["objects", "permission_records"],
+      "source": "permission_records",
+      "subject": "principal",
+      "group_by": ["principal", "target", "permission"],
+      "operator": "max_distinct",
+      "field": "effect",
+      "expected": 1,
+      "severity": "informational",
+      "confidence": "direct",
+      "false_positives": "Allow and deny can coexist intentionally. Scope, ordering, inheritance and object-specific conditions may differ.",
+      "impact": "The recorded effects alone cannot establish effective access, misconfiguration or a vulnerability.",
+      "remediation": "Compare both source records with the intended policy and the resource owner's documented exceptions before considering a change.",
+      "reference": "controls.md#permission-effect-consistency"
+    }
+  ]
+}
