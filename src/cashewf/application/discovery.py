@@ -5,7 +5,7 @@ import io
 import hashlib
 import json
 from pathlib import Path
-from cashewf.application import assessment
+from cashewf.application import assessment, quality
 from cashewf.storage.audit import verify_projection
 
 from cashewf.diff.membership import compare
@@ -179,6 +179,13 @@ def _page(rows: list, offset: int, limit: int) -> dict:
     return {'items': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit}
 
 
+def assessments(path: PathLike, revision: str, offset: int = 0, limit: int = LIMIT) -> dict:
+    if not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= LIMIT:
+        raise ValueError('invalid page')
+    result = assessment.evaluate(path, revision)
+    return {**result, **_page(result['items'], offset, limit)}
+
+
 def findings(
     path: PathLike, run_id: str, origin: str | None = None, offset: int = 0,
     limit: int = LIMIT, status: str | None = None,
@@ -266,6 +273,7 @@ def collections(path: PathLike, revision: str | None = None) -> list[dict]:
             domain_guid=metadata.get('domain_guid'), identity_conflict=correlation.startswith('conflict:'),
             identity_guid=identity, identity_name=name, forest_root=metadata.get('forest_root'),
             domain_sid=metadata.get('domain_sid'),
+            permission_gaps=bool(diagnostic.get('malformed') or diagnostic.get('unavailable')),
             trust_source=diagnostic.get('trust_source', 'unknown'),
             supplied_trusts=metadata.get('supplied_trusts'),
             trusts=metadata.get('trusts') if 'trusts' in metadata else None,
@@ -325,7 +333,8 @@ def observations(path: PathLike, before: str, after: str, offset: int, limit: in
     required = {'memberships': 'membership_records'}
     if kind == 'findings':
         required['permissions'] = 'permission_records'
-    missing = [label for label, field in required.items() if any(s[field] is None for s in scans)]
+    missing = [label for label, field in required.items() if any(
+        s[field] is None or (label == 'permissions' and s['permission_gaps']) for s in scans)]
     context = {'visibility_only': diff['visibility_only'], 'missing_inputs': missing}
     if len(missing) == len(required):
         return {**_page([], offset, limit), **context, 'unavailable': True}
@@ -457,6 +466,7 @@ def _describe(row, names):
     target = row['target_object_id']
     return {
         'source_id': source, 'principal_id': origin, 'target_id': target,
+        'evidence_ids': row['evidence_ids'], 'rule_id': row['rule_id'],
         'effective_access': 'unknown',
         'summary': row['summary'], 'status': row['status'], 'principal': names[origin],
         'source': names[source], 'target': names[target], 'permission': row.get('permission'),
@@ -530,7 +540,11 @@ def report(path, revision):
         'domain_id', 'identity_name', 'identity_guid', 'started_at', 'ended_at', 'source', 'status', 'coverage',
         'membership_records', 'permission_records',
     )}
-    context['domain_guid'] = scan['domain_guid']
+    context.update(revision=revision, domain_guid=scan['domain_guid'], identity_conflict=scan['identity_conflict'],
+                   scope=scan['scope'], not_observed=scan['not_observed'])
+    result = assessment.evaluate(path, revision)
+    context.update(ingestion=result['decision'], quality_limits=result['limitations'],
+                   control_status=[m['rule']['id'] + ' ' + m['verdict'] for m in result['modules']])
     with connection(path) as db:
         records = db.execute(
             'SELECT object_id,name,type,dn,sid FROM ad_objects WHERE dir_id=? ORDER BY object_id', (revision,)
@@ -539,7 +553,7 @@ def report(path, revision):
     names = {item['id']: item['name'] for item in items}
     findings = _scan_findings(path, revision)
     context['effective_access'] = 'unknown'
-    return {'context': context, 'objects': items, 'analysis_available': findings is not None,
+    return {'context': context, 'objects': items, 'assessments': result, 'quality': quality.read(path, revision), 'analysis_available': findings is not None,
             'findings': [_describe(row, names) for row in findings or []]}
 
 
@@ -553,7 +567,8 @@ def report_csv(data):
         return value
 
     output = io.StringIO(newline='')
-    fields = ['record', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
+    fields = ['record', 'evidence_ids', 'rule_id', 'rule_version', 'review_only', 'confidence', 'severity',
+              'control_group', 'control_verdict', 'guidance', *data['context'], 'analysis_available', 'id', 'name', 'type', 'dn', 'sid', 'summary', 'finding_status',
               'principal_id', 'principal', 'source_id', 'source_object', 'target_id', 'target', 'permission', 'effects',
               'interpretation', 'limitations']
     writer = csv.DictWriter(output, fieldnames=fields)
@@ -572,4 +587,13 @@ def report_csv(data):
                 row['source_object'] = row.pop('source')
             row.update(context, record=kind[:-1])
             writer.writerow({key: safe(value) for key, value in row.items()})
+    rules = {m['rule']['id']: m['rule'] for m in data['assessments']['modules']}
+    for item in data['assessments']['items']:
+        rule = rules[item['rule_id']]
+        row = {k: item[k] for k in ('id', 'rule_id', 'rule_version', 'evidence_ids',
+                                    'review_only', 'confidence', 'severity')}
+        row.update(context, record='assessment', control_group=history.encode(item['group']),
+                   effects=item['values'], control_verdict=item['verdict'],
+                   guidance=rule['remediation'], limitations=[rule['impact'], rule['false_positives']])
+        writer.writerow({key: safe(value) for key, value in row.items()})
     return output.getvalue()

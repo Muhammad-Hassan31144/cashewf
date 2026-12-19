@@ -33,6 +33,8 @@ def _category(data: dict, spec: dict, source: str) -> dict:
                 rejected += 1
         if rejected or len(records) > spec['max_records']:
             state, rejected = 'malformed', rejected or len(records)
+        elif key == 'trusts' and not issues and not records:
+            state = 'unavailable'
         elif key == 'trusts' and issues.get('trust_source') == 'not_requested':
             state = 'not_requested'
         elif not records:
@@ -46,6 +48,10 @@ def _category(data: dict, spec: dict, source: str) -> dict:
         unavailable = value if type(value) is int and value >= 0 else 0
     return dict(id=key, name=spec['name'], state=state, count=len(records) if type(records) is list else None,
                 rejected_records=rejected, unavailable_records=unavailable)
+
+
+def missing_inputs(categories: dict, required: list[str]) -> list[str]:
+    return [key for key in required if categories[key]['state'] not in ('present', 'observed_empty')]
 
 
 def decide(data: dict, source: str) -> dict:
@@ -79,6 +85,8 @@ def decide(data: dict, source: str) -> dict:
         return dict(policy_version=1, decision='REJECTED', categories=categories, reasons=reasons,
                     rejected_records=sum(c['count'] or 0 for c in categories.values()), modules={})
 
+    if source == 'ldaps_base' and 'diagnostics' not in data and 'permission_records' in data:
+        reasons.append('descriptor_diagnostics_unavailable')
     if source == 'ldaps_base' or data.get('collection', {}).get('coverage') != 'complete':
         reasons.append('coverage_not_complete')
     if data.get('not_observed'):
@@ -100,6 +108,8 @@ def decide(data: dict, source: str) -> dict:
         reasons.append('unavailable_descriptors')
         if permissions['state'] == 'observed_empty':
             permissions['state'] = 'unavailable'
+    if not permissions['count'] and categories['unresolved_permissions']['count'] and permissions['state'] == 'observed_empty':
+        permissions['state'] = 'unresolved'
     if permissions['state'] not in ('present', 'observed_empty'):
         reasons.append('permission_review_limited')
     if categories['relationships']['state'] not in ('present', 'observed_empty'):
@@ -107,8 +117,7 @@ def decide(data: dict, source: str) -> dict:
     modules = {}
     for module, key in [('browse', 'objects'), ('membership', 'relationships'), ('permissions', 'permission_records')]:
         dependencies = [*specs[key]['depends_on'], key]
-        modules[module] = dict(requires=dependencies, eligible=all(
-            categories[k]['state'] in ('present', 'observed_empty') for k in dependencies))
+        modules[module] = dict(requires=dependencies, eligible=not missing_inputs(categories, dependencies))
     return dict(policy_version=1, decision='ACCEPTED_WITH_LIMITATIONS' if reasons else 'ACCEPTED',
                 categories=categories, reasons=reasons, rejected_records=malformed, modules=modules)
 

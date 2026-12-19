@@ -48,3 +48,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests/unit -q passed 108 tests, i
 [VERIFIED] controls.json and controls.md define one approved informational predicate. assessment.py groups records through a source adapter and an operator registry. A mismatch is review-only. The interpreter returns evidence IDs and validates its results independently of saved analysis selection. Discovery reuses the adapter and rechecks stored findings against reconstructed projections. A GUID associated with conflicting domain SIDs isolates all affected observations, including records without a SID. Comparison does not infer a deletion. Review is computed on demand and leaves immutable history unchanged.
 
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/unit -q passed 115 tests. The first new conflict test included the setup fixture as a third domain. Restricted its selection to native-shaped observations, then reran. Mutation tests cover broken evidence, invalid rules and suppressed outputs. Projection replay adds CPU and memory cost proportional to the selected revision and identity set. Large-scale performance is unmeasured.
+
+### Output services
+
+[VERIFIED] Added CLI quality and assessments queries, post-save processing summary, paged API evaluations, scoped evidence, quality, structured errors and 32 MiB JSON/CSV response caps. Reports carry revision, coverage limitations, rule version, attribution and evidence references. Unknown trustees alone cannot pass a control. Known descriptor gaps exclude permission comparisons. Updated CI to smoke-test installed catalogues.
+
+117 unit tests passed both with system Python and with the optional provider. 8 integration tests passed using local sockets, OpenSSL and ldap3 2.9.1. Initial sandbox denied socket creation. Reran with loopback permission. Two existing pyasn1 deprecation warnings remain. No successful live bind is implied.

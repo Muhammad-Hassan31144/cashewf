@@ -137,3 +137,45 @@ class DiscoveryAPITests(unittest.TestCase):
                 if servers:
                     servers[0].shutdown()
                 thread.join(timeout=3)
+
+    def test_quality_and_controls_are_scoped_and_read_only(self):
+        revision = workspace.import_fixture(self.path, 'src/cashewf/application/membership.json')
+        before = self.path.read_bytes()
+        server, token = create_server(self.path)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def get(route, status=200, auth=True):
+            with closing(http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)) as client:
+                client.request('GET', '/api/' + route, headers={'Authorization': 'Bearer ' + token} if auth else {})
+                response = client.getresponse()
+                self.assertEqual(response.status, status)
+                return json.loads(response.read())
+
+        route = 'assessments?revision=' + revision
+        self.assertEqual(get(route, 401, False)['code'], 'CSH-API-401')
+        self.assertEqual(get(route + '&limit=101', 400)['phase'], 'output')
+        self.assertEqual(get(route + '&limit=0', 400)['category'], 'api')
+        self.assertEqual(get(route + '&offset=1')['items'], [])
+        with patch('cashewf.api.server.MAX_RESPONSE', 1):
+            self.assertEqual(get(route, 413)['code'], 'CSH-API-413')
+        with patch('cashewf.application.assessment.verify_projection', side_effect=RuntimeError('private')):
+            error = get(route, 500)
+            self.assertEqual(error['code'], 'CSH-ANALYSIS-001')
+            self.assertNotIn('private', json.dumps(error))
+        self.assertEqual(get('quality?revision=' + revision)['decision'], 'ACCEPTED_WITH_LIMITATIONS')
+        result = get(route)
+        self.assertEqual(result['items'], discovery.assessments(self.path, revision)['items'])
+        evidence = result['items'][0]['evidence_ids']
+        self.assertEqual(len(evidence), 2)
+        for ref in evidence:
+            row = get(f'evidence?revision={revision}&id={ref}')
+            self.assertEqual(row['dir_id'], revision)
+            get(f'evidence?revision={"0"*64}&id={ref}', 400)
+        report = get(f'export?revision={revision}&format=json')
+        self.assertEqual(report['assessments']['items'], result['items'])
+        self.assertIn('permission-effect-consistency', discovery.report_csv(report))
+        self.assertEqual(self.path.read_bytes(), before)

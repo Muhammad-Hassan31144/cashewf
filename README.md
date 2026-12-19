@@ -308,3 +308,7 @@ Original Cashewf material is GPL-3.0-only. See LICENSE and NOTICE. Third-party m
 See the [three-phase contracts and acceptance tests](docs/product.md) and [implementation record](codex-working-so-far.md).
 
 The [permission consistency review](src/cashewf/application/controls.md) compares effects within one observation. Opposing effects are informational. The control retains both records and makes no effective-access or vulnerability determination.
+
+After `cashewf demo`, use its `dir_id` with `cashewf quality REVISION` and `cashewf assessments REVISION --limit 25`. These read-only JSON views also work on saved observations without a selection. The control checks all attributed permission groups in the observation. Legacy findings remain specific to the selected principals. Data quality explains eligibility. Reports exports JSON and CSV with evidence IDs. API responses above 32 MiB return an explicit error.
+
+Native payload v4 adds descriptor diagnostics and trust provenance for domain inventory, permission and supplied-trust observations. SQLite remains at v4. Older clients may reject these new payloads. Original v1–3 observations retain their historical shape and may lack diagnostic counts.

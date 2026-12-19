@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from cashewf.auth.login import AuthenticationError, login
-from cashewf.application import discovery, catalogue
+from cashewf.application import discovery, catalogue, quality
 from cashewf.collection.ldap import CollectionError, collect, read_domain, read_observations, resolve_controller
 from cashewf.api.server import serve
 import json
@@ -104,7 +104,7 @@ def _dashboard(args) -> int:
                     data['trusts'] = evidence['trusts']
             print('Saving observations and reviewing available evidence…', file=sys.stderr)
             publishing = True
-            discovery.save_scan(path, data)
+            saved_run = discovery.save_scan(path, data)
         except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
                 ValueError, RuntimeError) as exc:
             if isinstance(exc, ValueError) and not publishing:
@@ -143,6 +143,16 @@ def _dashboard(args) -> int:
             raise
         print(f"Saved {len(data['objects'])} objects. {len(data['not_observed'])} requested objects "
               "were not observed. Directory coverage is partial.", file=sys.stderr)
+        try:
+            revision = discovery.run_summary(path, saved_run)['dir_id']
+            summary = discovery.assessments(path, revision, limit=1)
+            print(f"Observation {revision} · {summary['decision']}", file=sys.stderr)
+            for module in summary['modules']:
+                print(f"{module['rule']['id']} · {module['status']} · {module['review_count']} flagged for review",
+                      file=sys.stderr)
+        except (ValueError, RuntimeError, sqlite3.Error, OSError):
+            print('CSH-ANALYSIS-001: Observation saved. Configuration review unavailable. '
+                  'Check the catalogue and run cashewf audit.', file=sys.stderr)
     elif not path.exists():
         workspace.init(path)
 
@@ -265,6 +275,11 @@ def main(argv=None) -> int:
         directory.add_argument("before")
         directory.add_argument("after")
         sub.add_parser("audit")
+        sub.add_parser("quality").add_argument("revision")
+        assessments = sub.add_parser("assessments")
+        assessments.add_argument("revision")
+        assessments.add_argument("--offset", type=int, default=0)
+        assessments.add_argument("--limit", type=int, default=discovery.LIMIT)
         comparisons = sub.add_parser("comparisons")
         cs = comparisons.add_subparsers(dest="action", required=True)
         save = cs.add_parser("save")
@@ -354,6 +369,11 @@ def main(argv=None) -> int:
                 print(json.dumps(discovery.evidence(args.workspace, args.revision, args.id), sort_keys=True))
             elif args.command == "export":
                 print(json.dumps(discovery.export_run(args.workspace, args.run), sort_keys=True))
+            elif args.command == "quality":
+                print(json.dumps(quality.read(args.workspace, args.revision), sort_keys=True))
+            elif args.command == "assessments":
+                print(json.dumps(discovery.assessments(
+                    args.workspace, args.revision, args.offset, args.limit), sort_keys=True))
             elif args.command == "audit":
                 result = audit(args.workspace)
                 print(json.dumps(result, sort_keys=True))

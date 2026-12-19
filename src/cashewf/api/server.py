@@ -17,10 +17,11 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from cashewf.application import discovery
+from cashewf.application import discovery, catalogue, quality
 from cashewf.storage.workspace import connect, failures
 
 ASSET = re.compile(r'/assets/[a-zA-Z0-9_.-]+')
+MAX_RESPONSE = 32 * 1024 * 1024
 IDENTIFIER = re.compile(r'[a-f0-9]{64}')
 
 
@@ -34,6 +35,8 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
     if any(len(values) != 1 for values in query.values()):
         raise ValueError('repeated query parameter')
     allowed = {
+        '/api/quality': ('revision',), '/api/assessments': ('revision', 'offset', 'limit'),
+        '/api/evidence': ('revision', 'id'),
         '/api/runs': ('revision',), '/api/collections': (),
         '/api/overview': ('revision',), '/api/object': ('revision', 'id'),
         '/api/export': ('revision', 'format'),
@@ -49,6 +52,13 @@ def _dispatch(workspace: str | Path, route: str, query: dict[str, list[str]]) ->
         raise ValueError('unknown query parameter')
     params = {key: values[0] for key, values in query.items()}
     match route:
+        case '/api/quality':
+            return quality.read(workspace, _id(params.get('revision', '')))
+        case '/api/assessments':
+            return discovery.assessments(workspace, _id(params.get('revision', '')),
+                                         int(params.get('offset', 0)), int(params.get('limit', discovery.LIMIT)))
+        case '/api/evidence':
+            return discovery.evidence(workspace, _id(params.get('revision', '')), _id(params.get('id', '')))
         case '/api/runs':
             revision = _id(params['revision']) if 'revision' in params else None
             return {'items': discovery.list_runs(workspace, revision)}
@@ -128,18 +138,28 @@ def create_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _error(self, status: int, message: str, *, code: str = '', phase: str = 'output',
+                   category: str = 'api') -> None:
+            self._json({'schema_version': 1, 'error': message,
+                        'code': code or f'CSH-API-{status}', 'phase': phase, 'category': category,
+                        'operation': 'read', 'recoverable': status in (400, 401, 403, 404, 413),
+                        'context': {'status': status}}, status)
+
         def _json(self, data: dict, status: int = 200) -> None:
             body = json.dumps(data, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
+            if status == 200 and len(body) > MAX_RESPONSE:
+                self._error(413, 'Response exceeds the 32 MiB display limit.')
+                return
             self._reply(body, status, 'application/json; charset=utf-8')
 
         def do_GET(self):
             authority = f'127.0.0.1:{self.server.server_port}'
             origins = self.headers.get_all('Origin', [])
             if self.headers.get_all('Host', []) != [authority] or origins not in ([], [f'http://{authority}']):
-                self._json({'error': 'Invalid request origin.'}, 403)
+                self._error(403, 'Invalid request origin.')
                 return
             if self.headers.get('Sec-Fetch-Site') in ('cross-site', 'same-site'):
-                self._json({'error': 'Invalid request origin.'}, 403)
+                self._error(403, 'Invalid request origin.')
                 return
             try:
                 target = urlsplit(self.path)
@@ -152,12 +172,16 @@ def create_server(
                     if len(authorization) != 1 or not hmac.compare_digest(
                         authorization[0].encode('latin-1'), expected
                     ):
-                        self._json({'error': 'Missing or invalid session token.'}, 401)
+                        self._error(401, 'Missing or invalid session token.')
                         return
                     query = parse_qs(target.query, keep_blank_values=True, max_num_fields=5)
                     result = _dispatch(workspace, path, query)
                     if path == '/api/export' and query.get('format') == ['csv']:
-                        self._reply(discovery.report_csv(result).encode(), 200, 'text/csv; charset=utf-8')
+                        body = discovery.report_csv(result).encode()
+                        if len(body) > MAX_RESPONSE:
+                            self._error(413, 'Export exceeds the 32 MiB download limit.')
+                            return
+                        self._reply(body, 200, 'text/csv; charset=utf-8')
                     else:
                         self._json({'schema_version': 1, **result})
                     return
@@ -170,19 +194,25 @@ def create_server(
                     body = asset.read_bytes()
                 except FileNotFoundError:
                     if path == '/':
-                        self._json({'error': 'Dashboard assets unavailable. Build the web application.'}, 503)
+                        self._error(503, 'Dashboard assets unavailable. Build the web application.')
                         return
                     raise LookupError('unknown asset') from None
                 media_type = mimetypes.guess_type(asset.name)[0] or 'application/octet-stream'
                 self._reply(body, 200, media_type)
+            except catalogue.CatalogueError:
+                self._error(503, 'Invalid catalogue. Check the installed package.',
+                            code='CSH-CONFIG-001', phase='input', category='configuration')
+            except RuntimeError:
+                self._error(500, 'Review unavailable. Check workspace integrity with cashewf audit.',
+                            code='CSH-ANALYSIS-001', phase='processing', category='validation')
             except ValueError:
-                self._json({'error': 'Invalid request or unknown workspace record.'}, 400)
+                self._error(400, 'Invalid request or unknown workspace record.')
             except LookupError:
-                self._json({'error': 'Resource unavailable.'}, 404)
+                self._error(404, 'Resource unavailable.')
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception:
-                self._json({'error': 'Workspace query failed.'}, 500)
+                self._error(500, 'Workspace query failed.')
 
     server = DashboardServer(('127.0.0.1', port), Handler)
     return server, token

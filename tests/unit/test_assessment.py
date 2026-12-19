@@ -97,3 +97,22 @@ class AssessmentTests(unittest.TestCase):
         self.assertNotEqual(a['domain_key'], b['domain_key'])
         self.assertFalse(compare_directory(self.db, a['id'], b['id'])['comparable'])
         self.assertEqual(discovery.difference(self.db, *runs)['status'], 'not_comparable')
+
+    def test_only_unresolved_effects_are_unknown(self):
+        data = observation()
+        data.update(permission_records=[], unresolved_permissions=[
+            dict(trustee_sid='S-1-5-21-999', target=data['identity_guid'], permission='Example', effect='allow')])
+        revision = workspace.store_revision(self.db, workspace.validate_live(data), data['domain_guid'], 'ldaps_base')
+        result = assessment.evaluate(self.db, revision)
+        self.assertEqual(result['items'], [])
+        self.assertEqual(result['modules'][0]['verdict'], 'unknown')
+
+    def test_missing_operator_and_incomplete_output_are_withheld(self):
+        with patch.dict(assessment.OPERATORS, {}, clear=True):
+            result = assessment.evaluate(self.db, self.revision)
+            self.assertEqual(result['modules'][0]['status'], 'failed')
+            self.assertEqual(result['items'], [])
+        with patch.object(assessment, '_evaluate', return_value={}):
+            result = assessment.evaluate(self.db, self.revision)
+            self.assertEqual(result['modules'][0]['status'], 'failed')
+            self.assertEqual(result['items'], [])

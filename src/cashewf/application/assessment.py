@@ -37,11 +37,15 @@ SOURCES: dict[str, Callable] = {'permission_records': permission_rows}
 OPERATORS: dict[str, Callable] = {'max_distinct': lambda values, expected: len(set(values)) <= expected}
 
 
+def _result_id(revision: str, rule: dict, group: tuple) -> str:
+    return hashlib.sha256(encode([revision, rule['id'], rule['version'], group]).encode()).hexdigest()
+
+
 def _evaluate(rule: dict, revision: str, group: tuple, records: list[dict]) -> dict:
     values = [r[rule['field']] for r in records]
     satisfied = OPERATORS[rule['operator']](values, rule['expected'])
     return {
-        'id': hashlib.sha256(encode([revision, rule['id'], rule['version'], group]).encode()).hexdigest(),
+        'id': _result_id(revision, rule, group),
         'revision': revision, 'rule_id': rule['id'], 'rule_version': rule['version'],
         'group': dict(zip(rule['group_by'], group, strict=True)), 'labels': records[0]['labels'],
         'applicability': 'applicable', 'verdict': 'satisfied' if satisfied else 'unsatisfied',
@@ -62,7 +66,10 @@ def _execute(rule: dict, revision: str, rows: list[dict]) -> list[dict]:
         refs = sorted(r['evidence_id'] for r in records)
         values = sorted({r[rule['field']] for r in records})
         valid = OPERATORS[rule['operator']](values, rule['expected'])
-        if (not refs or len(set(refs)) != len(refs) or item['id'] in seen
+        fields = {'id', 'revision', 'rule_id', 'rule_version', 'group', 'labels', 'applicability', 'verdict',
+                  'review_only', 'confidence', 'severity', 'values', 'evidence_ids'}
+        if (type(item) is not dict or set(item) != fields or item['id'] != _result_id(revision, rule, group)
+                or not refs or len(set(refs)) != len(refs) or item['id'] in seen
                 or item['revision'] != revision or item['rule_id'] != rule['id']
                 or item['rule_version'] != rule['version'] or item['applicability'] != 'applicable'
                 or item['group'] != dict(zip(rule['group_by'], group, strict=True))
@@ -89,13 +96,15 @@ def evaluate(path: str | Path, revision: str) -> dict:
             summary = dict(rule=rule, status='skipped', verdict='unknown', evaluated=0, review_count=0)
             summaries.append(summary)
             categories = decision['categories']
-            missing = [key for key in rule['requires'] if categories[key]['state'] not in ('present', 'observed_empty')]
+            missing = quality.missing_inputs(categories, rule['requires'])
             if missing:
                 summary['missing'] = missing
                 if any(categories[k]['state'] == 'malformed' for k in missing):
                     summary['verdict'] = 'unable_to_evaluate'
                 continue
             try:
+                if rule['source'] not in SOURCES or rule['operator'] not in OPERATORS:
+                    raise EvaluationError('unsupported module')
                 rows = SOURCES[rule['source']](db, revision)
                 if len(rows) != categories[rule['source']]['count']:
                     raise EvaluationError('incomplete evidence')
