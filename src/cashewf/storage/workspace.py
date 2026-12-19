@@ -255,18 +255,18 @@ def import_payload(path, payload):
 
 
 @limits.bounded
-def store_revision(path, payload, domain, source):
+def store_revision(path, payload, domain, source, *, decoding=None):
     with closing(connect(path)) as db, db:
-        return insert_revision(db, payload, domain, source)
+        return insert_revision(db, payload, domain, source, decoding=decoding)
 
 
-def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: str) -> str:
+def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: str, *, decoding=None) -> str:
     from cashewf.application.quality import decide
     limits.size(payload)
     data = json.loads(payload)
     if isinstance(data, dict):
         limits.volume(data, collection())
-    decision = decide(data, source)
+    decision = decide(data, source, decoding=decoding)
     if (decision['decision'] == 'REJECTED' or data.get('domain_guid', data['domain']) != domain
             or json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False) != payload):
         raise ValueError('invalid canonical revision')
@@ -276,6 +276,13 @@ def insert_revision(db: sqlite3.Connection, payload: str, domain: str, source: s
         'ON CONFLICT(id) DO NOTHING', (key, payload, domain, source))
     if cursor.rowcount:
         project_revision(db, key, payload, source)
+    if decoding:
+        from cashewf.identities import history
+        from cashewf.application.quality import recorded_decoding
+        if cursor.rowcount:
+            history.save(db, 'decoding', dict(revision=key, counts=decoding))
+        elif recorded_decoding(db, key) != decoding:
+            raise ValueError('conflicting observation diagnostics')
     limits.check()
     return key
 
@@ -661,12 +668,33 @@ def record_failure(path, started_at, domain, account, status):
         db.execute('INSERT INTO scan_failures VALUES (?,?,?,?)', (started_at, domain, account, status))
 
 
+def failure_context(status: str) -> dict:
+    groups = {
+        'Authentication rejected': ('authentication', 'CSH-AUTH-002', 'Check the approved account.'),
+        'Authentication unavailable': ('authentication', 'CSH-AUTH-003', 'Check provider and policy.'),
+        'Connection failed': ('connection', 'CSH-AUTH-004', 'Check the endpoint and certificate.'),
+        'Observation validation failed': ('validation', 'CSH-INPUT-001', 'Check identity, scope and record formats.'),
+        'Save failed': ('persistence', 'CSH-ENV-002', 'Check workspace permissions and free space.'),
+        'Analysis failed': ('processing', 'CSH-ANALYSIS-001', 'Run cashewf audit before retrying.'),
+        'Interrupted': ('interruption', 'CSH-CORE-002', 'Retry when ready.'),
+        'Evidence interrupted': ('normalization', 'CSH-LDAP-008', 'Check the affected source and retry.'),
+        'Access denied': ('acquisition', 'CSH-LDAP-005', 'Confirm the authorized read scope.'),
+    }
+    if 'limit' in status:
+        category, code, retry = 'resource', 'CSH-LIMIT-001', 'Reduce the workload and retry.'
+    else:
+        category, code, retry = groups.get(status, ('acquisition', 'CSH-LDAP-002', 'Check scope and connection.'))
+    return dict(code=code, phase='processing' if category == 'processing' else 'input',
+                category=category, saved=False, recoverable=True, operation='observation',
+                retry=retry, reviews='skipped')
+
+
 def failures(path):
     with connection(path) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_failures'").fetchone():
             return []
         db.row_factory = sqlite3.Row
-        return [dict(row, completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted')
+        return [dict(row, **failure_context(row['status']), completeness='interrupted' if row['status'] in ('Interrupted', 'Evidence interrupted')
                      else 'unavailable') for row in db.execute(
             'SELECT started_at,requested_domain,requested_account,status FROM scan_failures '
             'ORDER BY rowid DESC'

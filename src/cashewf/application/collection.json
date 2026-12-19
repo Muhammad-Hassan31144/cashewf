@@ -2,49 +2,49 @@
   "version": 1,
   "definitions": [
     {
-      "id": "objects", "acquire": "always", "name": "Directory objects", "purpose": "Browse identities and resolve evidence endpoints.",
+      "id": "objects", "diagnostic_fields": ["sid", "domain_sid", "display_name", "forest_root"], "acquire": "always", "name": "Directory objects", "purpose": "Browse identities and resolve evidence endpoints.",
       "required": {"id":"text","name":"text","type":"text"}, "optional": {"dn":"text","sid":"text","observed_at":"text"},
       "max_records": 10000, "normalize": "object_identity", "validate": "unique_identity",
       "depends_on": [], "coverage": "required"
     },
     {
-      "id": "relationships", "acquire": "account", "name": "Memberships", "purpose": "Review directly recorded membership edges.",
+      "id": "relationships", "diagnostic_fields": ["primary_group", "member", "member_of"], "acquire": "account", "name": "Memberships", "purpose": "Review directly recorded membership edges.",
       "required": {"source":"text","target":"text","type":"text"}, "optional": {},
       "max_records": 50000, "normalize": "object_refs", "validate": "group_target",
       "depends_on": ["objects"], "coverage": "optional"
     },
     {
-      "id": "unresolved_memberships", "acquire": "account", "name": "Unresolved memberships", "purpose": "Disclose external or missing endpoints.",
+      "id": "unresolved_memberships", "diagnostic_fields": [], "acquire": "account", "name": "Unresolved memberships", "purpose": "Disclose external or missing endpoints.",
       "required": {"observed_id":"text","observed_role":"text","external_dn":"text"}, "optional": {},
       "max_records": 50000, "normalize": "external_ref", "validate": "observed_endpoint",
       "depends_on": ["objects"], "coverage": "unresolved"
     },
     {
-      "id": "permission_records", "acquire": "permissions", "name": "Permission evidence", "purpose": "Review the consistency of attributed effects.",
+      "id": "permission_records", "diagnostic_fields": ["descriptor"], "acquire": "permissions", "name": "Permission evidence", "purpose": "Review the consistency of attributed effects.",
       "required": {"principal":"text","target":"text","permission":"text","effect":"text"}, "optional": {},
       "max_records": 10000, "normalize": "object_refs", "validate": "principal_effect",
       "depends_on": ["objects"], "coverage": "optional"
     },
     {
-      "id": "unresolved_permissions", "acquire": "permissions", "name": "Unresolved trustees", "purpose": "Keep unattributed effects separate.",
+      "id": "unresolved_permissions", "diagnostic_fields": [], "acquire": "permissions", "name": "Unresolved trustees", "purpose": "Keep unattributed effects separate.",
       "required": {"target":"text","trustee_sid":"text","permission":"text","effect":"text"}, "optional": {},
       "max_records": 10000, "normalize": "external_ref", "validate": "trustee_effect",
       "depends_on": ["objects"], "coverage": "unresolved"
     },
     {
-      "id": "gpo_links", "acquire": "account", "name": "Policy links", "purpose": "Distinguish policy references from policy contents.",
+      "id": "gpo_links", "diagnostic_fields": ["link"], "acquire": "account", "name": "Policy links", "purpose": "Distinguish policy references from policy contents.",
       "required": {"ou_id":"text","gpo_dn":"text"}, "optional": {},
       "max_records": 50000, "normalize": "external_ref", "validate": "link_owner",
       "depends_on": ["objects"], "coverage": "optional"
     },
     {
-      "id": "gpos", "acquire": "metadata", "name": "Policy metadata", "purpose": "Describe metadata availability without implying enforcement.",
+      "id": "gpos", "diagnostic_fields": ["sys_path", "metadata"], "acquire": "metadata", "name": "Policy metadata", "purpose": "Describe metadata availability without implying enforcement.",
       "required": {"id":"text","policy_guid":"text","sys_path":"nullable_text"}, "optional": {},
       "max_records": 10000, "normalize": "object_refs", "validate": "policy_object",
       "depends_on": ["objects"], "coverage": "optional"
     },
     {
-      "id": "trusts", "acquire": "account", "name": "Domain relationships", "purpose": "Distinguish supplied relationships from verified context.",
+      "id": "trusts", "diagnostic_fields": ["partner", "direction", "type"], "acquire": "account", "name": "Domain relationships", "purpose": "Distinguish supplied relationships from verified context.",
       "required": {"target":"text","direction":"text"}, "optional": {"type":"text"},
       "max_records": 100, "normalize": "external_ref", "validate": "direction",
       "depends_on": [], "coverage": "optional"

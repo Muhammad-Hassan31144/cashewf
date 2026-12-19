@@ -69,6 +69,16 @@ _BINDINGS = {
 }
 
 
+DIAGNOSTIC_FIELDS = {
+    'objects': 'sid domain_sid display_name forest_root',
+    'relationships': 'primary_group member member_of',
+    'gpo_links': 'link',
+    'gpos': 'sys_path metadata',
+    'trusts': 'partner direction type',
+    'permission_records': 'descriptor',
+}
+
+
 def ceiling(key):
     return _BINDINGS[key][3]
 
@@ -77,7 +87,7 @@ def collection(raw: bytes | None = None) -> dict[str, dict]:
     definitions = {}
     for entry in document('collection', raw):
         require(set(entry) == {'id', 'name', 'purpose', 'required', 'optional', 'max_records',
-                               'normalize', 'validate', 'depends_on', 'coverage', 'acquire'})
+                               'normalize', 'validate', 'depends_on', 'coverage', 'acquire', 'diagnostic_fields'})
         key = entry['id']
         require(key in _BINDINGS and prose(entry['name']) and prose(entry['purpose']))
         normalize, validation, coverage, maximum, fields, extras = _BINDINGS[key]
@@ -86,6 +96,7 @@ def collection(raw: bytes | None = None) -> dict[str, dict]:
         mode = {'objects': 'always', 'permission_records': 'permissions',
                 'unresolved_permissions': 'permissions', 'gpos': 'metadata'}.get(key, 'account')
         require(entry['acquire'] == mode)
+        require(entry['diagnostic_fields'] == DIAGNOSTIC_FIELDS.get(key, '').split())
         require(entry['depends_on'] == ([] if key in ('objects', 'trusts') else ['objects']))
         required, optional = entry['required'], entry['optional']
         require(type(required) is dict and bool(required) and type(optional) is dict)
@@ -94,6 +105,13 @@ def collection(raw: bytes | None = None) -> dict[str, dict]:
         definitions[key] = entry
     require(definitions.keys() == _BINDINGS.keys())
     return definitions
+
+
+def valid_fields(row: dict, spec: dict) -> bool:
+    fields = spec['required'] | spec['optional']
+    return (type(row) is dict and spec['required'].keys() <= row.keys() <= fields.keys()
+            and all(type(v) is str or (v is None and fields[k] == 'nullable_text')
+                    for k, v in row.items()))
 
 
 def expected(specs, *, account, permissions=False, metadata=False, inventory=False):
@@ -106,6 +124,9 @@ def expected(specs, *, account, permissions=False, metadata=False, inventory=Fal
 def check_output(specs, payload, **mode):
     if set(payload).intersection(specs) != expected(specs, **mode):
         raise CatalogueError('Acquisition did not match the declared categories.')
+    for key in expected(specs, **mode):
+        spec = specs[key]
+        require(type(payload[key]) is list and all(valid_fields(row, spec) for row in payload[key]))
     limits.volume(payload, specs)
     limits.check()
     return payload

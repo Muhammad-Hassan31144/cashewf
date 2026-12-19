@@ -101,7 +101,7 @@ def _permission_findings(
 
 
 @limits.bounded
-def save_scan(path: PathLike, data: dict) -> str:
+def save_scan(path: PathLike, data: dict, *, decoding=None) -> str:
     """Publish an observation, its collecting identity and analysis together."""
     payload = validate_live(data)
     if data['schema_version'] not in (2, 3, 4):
@@ -111,7 +111,7 @@ def save_scan(path: PathLike, data: dict) -> str:
     with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
         previous_changes = db.total_changes
-        revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base')
+        revision = insert_revision(db, payload, data['domain_guid'], 'ldaps_base', decoding=decoding)
         if db.total_changes != previous_changes:
             assessment.record_catalogue(db, revision)
         selection = history.register(db, revision, [data['identity_guid']])

@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from cashewf.auth.login import AuthenticationError, login
 from cashewf.application import discovery, catalogue, quality
-from cashewf.collection.ldap import CollectionError, collect, read_domain, read_observations, resolve_controller
+from cashewf.collection.ldap import CollectionError, capture_decoding, collect, read_domain, read_observations, resolve_controller
 from cashewf.api.server import serve
 import json
 import sys
@@ -80,18 +80,19 @@ def _dashboard(args) -> int:
                 options['include_permissions'] = True
             if args.scan_tls_name:
                 options['tls_name'] = args.scan_tls_name
-            if args.scan_inventory:
-                data = read_domain(
-                    controller, args.scan_domain, args.scan_user, _password(),
-                    page_size=args.scan_page_size, **options,
-                )
-            else:
-                if args.scan_gpos:
-                    options['include_gpos'] = True
-                data = read_observations(
-                    controller, args.scan_domain, args.scan_user, _password(), args.scan_dns,
-                    account_scan=True, **options,
-                )
+            with capture_decoding() as decoding:
+                if args.scan_inventory:
+                    data = read_domain(
+                        controller, args.scan_domain, args.scan_user, _password(),
+                        page_size=args.scan_page_size, **options,
+                    )
+                else:
+                    if args.scan_gpos:
+                        options['include_gpos'] = True
+                    data = read_observations(
+                        controller, args.scan_domain, args.scan_user, _password(), args.scan_dns,
+                        account_scan=True, **options,
+                    )
             if evidence:
                 if evidence['domain_guid'] != data['domain_guid']:
                     raise CollectionError('CSH-INPUT-001', 'Trust evidence belongs to a different domain.')
@@ -104,7 +105,7 @@ def _dashboard(args) -> int:
                     data['trusts'] = evidence['trusts']
             print('Saving observations and reviewing available evidence…', file=sys.stderr)
             publishing = True
-            saved_run = discovery.save_scan(path, data)
+            saved_run = discovery.save_scan(path, data, decoding=decoding)
         except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
                 ValueError, RuntimeError) as exc:
             if isinstance(exc, ValueError) and not publishing and not isinstance(exc, limits.LimitError):
@@ -132,6 +133,9 @@ def _dashboard(args) -> int:
                 status = 'Observation validation failed'
             elif publishing and isinstance(exc, RuntimeError):
                 status = 'Analysis failed'
+            failure = workspace.failure_context(status)
+            print(f"{failure['category']} · No new observation saved. Reviews skipped. {failure['retry']}",
+                  file=sys.stderr)
             try:
                 workspace.record_failure(path, started, args.scan_domain, args.scan_user, status)
             except (OSError, sqlite3.Error):

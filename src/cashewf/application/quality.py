@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from cashewf import limits
-from cashewf.application.catalogue import collection
+from cashewf.application.catalogue import collection, valid_fields
 from cashewf.storage import workspace
 
 
@@ -26,12 +26,7 @@ def _category(data: dict, spec: dict, source: str) -> dict:
     elif type(records) is not list:
         state, rejected = 'malformed', 1
     else:
-        fields = spec['required'] | spec['optional']
-        for row in records:
-            if (type(row) is not dict or not spec['required'].keys() <= row.keys() <= fields.keys()
-                    or any(type(v) is not str and not (v is None and fields[k] == 'nullable_text')
-                           for k, v in row.items())):
-                rejected += 1
+        rejected = sum(not valid_fields(row, spec) for row in records)
         if rejected or len(records) > spec['max_records']:
             state, rejected = 'malformed', rejected or len(records)
         elif key == 'trusts' and not issues and not records:
@@ -89,7 +84,46 @@ def completeness(data, source, categories):
     return overall
 
 
-def decide(data: dict, source: str, *, admission=True) -> dict:
+DECODE_STATES = {'decoded', 'not_requested', 'not_returned', 'unavailable', 'malformed',
+                 'unsupported', 'partially_decoded', 'observed_empty'}
+
+
+def _apply_decoding(specs, categories, counts, reasons):
+    if type(counts) is not dict or counts.keys() - specs.keys():
+        raise ValueError('invalid diagnostic categories')
+    for key, fields in counts.items():
+        if type(fields) is not dict or fields.keys() - set(specs[key]['diagnostic_fields']):
+            raise ValueError('invalid diagnostic fields')
+        for values in fields.values():
+            if (type(values) is not dict or not values or values.keys() - DECODE_STATES
+                    or any(type(n) is not int or not 0 < n <= 2**31-1 for n in values.values())):
+                raise ValueError('invalid diagnostic totals')
+        entry = categories[key]
+        entry['decoding'] = fields
+        losses = {state for values in fields.values() for state in values} & {
+            'malformed', 'unsupported', 'partially_decoded', 'unavailable'}
+        if losses:
+            reasons.append(key + '_decode_gaps')
+            entry['completeness'] = 'partial'
+            if entry['state'] == 'observed_empty':
+                entry['state'] = 'malformed' if 'malformed' in losses else 'unavailable'
+
+
+def recorded_decoding(db, revision: str) -> dict | None:
+    from cashewf.identities import history
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='identity_history'").fetchone():
+        return None
+    rows = db.execute("SELECT id FROM identity_history WHERE kind='decoding' "
+                      "AND json_extract(payload,'$.revision')=? LIMIT 2", (revision,)).fetchall()
+    if not rows:
+        return None
+    record = history.load(db, 'decoding', rows[0][0])
+    if len(rows) != 1 or set(record) != {'revision','counts'} or type(record['counts']) is not dict:
+        raise RuntimeError('invalid decoding history')
+    return record['counts']
+
+
+def decide(data: dict, source: str, *, admission=True, decoding=None) -> dict:
     """Return a safe decision even for untrusted JSON. No raw values in errors."""
     specs = collection()
     document = data if type(data) is dict else {}
@@ -158,6 +192,15 @@ def decide(data: dict, source: str, *, admission=True) -> dict:
     if categories['relationships']['state'] not in ('present', 'observed_empty'):
         reasons.append('membership_review_limited')
     overall = completeness(data, source, categories)
+    if decoding is not None:
+        _apply_decoding(specs, categories, decoding, reasons)
+        # A scoped read records explicit non-request even on a v3 payload.
+        for key, fields in decoding.items():
+            if fields and all(set(values) == {'not_requested'} for values in fields.values()):
+                if not data.get(key):
+                    categories[key].update(state='not_requested', completeness='not_requested')
+                    if key + '_missing' in reasons:
+                        reasons.remove(key + '_missing')
     modules = {}
     for module, key in [('browse', 'objects'), ('membership', 'relationships'), ('permissions', 'permission_records'),
                         ('policy_links', 'gpo_links')]:
@@ -165,19 +208,20 @@ def decide(data: dict, source: str, *, admission=True) -> dict:
         missing = missing_inputs(categories, dependencies)
         modules[module] = dict(requires=dependencies, eligible=not missing, missing=missing,
                                completeness=categories[key]['completeness'])
-    return dict(policy_version=1, completeness=overall, decision='ACCEPTED_WITH_LIMITATIONS' if reasons else 'ACCEPTED',
+    return dict(policy_version=1, decoding_recorded=decoding is not None, completeness=overall, decision='ACCEPTED_WITH_LIMITATIONS' if reasons else 'ACCEPTED',
                 categories=categories, reasons=reasons, rejected_records=malformed, modules=modules)
 
 
 def read(path: str | Path, revision: str) -> dict:
     with workspace.connection(path) as db:
         row = db.execute('SELECT payload,source,domain_id FROM directory_revisions WHERE id=?', (revision,)).fetchone()
+        decoding = recorded_decoding(db, revision)
     if not row:
         raise ValueError('unknown observation')
     payload, source, domain = row
     data = json.loads(payload)
     # Admission ceilings cannot retroactively invalidate a previously valid revision.
-    result = decide(data, source, admission=False)
+    result = decide(data, source, admission=False, decoding=decoding)
     if (result['decision'] == 'REJECTED' or hashlib.sha256(payload.encode()).hexdigest() != revision
             or data.get('domain_guid', data['domain']) != domain):
         raise RuntimeError('invalid saved observation')
