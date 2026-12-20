@@ -23,3 +23,21 @@ class LoginTests(unittest.TestCase):
         provider = Mock()
         self.assertEqual(login('dc.lab.test','user','',provider=provider).code,'CSH-INPUT-001')
         provider.assert_not_called()
+
+    def test_safe_transport_and_policy_diagnostics(self):
+        import socket
+        import ssl
+        for error, label in ((TimeoutError('test-only'), 'timed out'),
+                             (socket.gaierror('test-only'), 'DNS'),
+                             (ssl.SSLError('test-only'), 'TLS')):
+            with self.subTest(label=label):
+                conn = Mock()
+                conn.bind.side_effect = error
+                result = login('dc.lab.test', 'user', 'test-only', provider=lambda: conn)
+                self.assertFalse(result.ok)
+                self.assertIn(label, result.message)
+                self.assertNotIn('test-only', result.message)
+                conn.bind.assert_called_once()
+        conn = Mock(bound=False, result={'result': 8})
+        conn.bind.return_value = False
+        self.assertIn('signing', login('dc.lab.test', 'user', 'test-only', provider=lambda: conn).message)

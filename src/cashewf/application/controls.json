@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "definitions": [
+    {
+      "id": "permission-effect-consistency",
+      "version": 1,
+      "title": "Permission evidence consistency",
+      "description": "Compare recorded effects for each principal, target and permission label.",
+      "rationale": "Opposing effects need context before a reviewer can interpret the record.",
+      "categories": [
+        "user",
+        "computer",
+        "group"
+      ],
+      "requires": [
+        "objects",
+        "permission_records"
+      ],
+      "source": "permission_records",
+      "subject": "principal",
+      "group_by": [
+        "principal",
+        "target",
+        "permission"
+      ],
+      "operator": "max_distinct",
+      "field": "effect",
+      "expected": 1,
+      "severity": "informational",
+      "confidence": "direct",
+      "false_positives": "Allow and deny can coexist intentionally. Scope, ordering, inheritance and object-specific conditions may differ.",
+      "impact": "The recorded effects alone cannot establish effective access, misconfiguration or a vulnerability.",
+      "remediation": "Compare both source records with the intended policy and the resource owner's documented exceptions before considering a change.",
+      "reference": "controls.md#permission-effect-consistency"
+    },
+    {
+      "id": "policy-link-integrity",
+      "version": 1,
+      "title": "Policy link evidence integrity",
+      "description": "Match each recorded policy link to objects and metadata in the same observation.",
+      "rationale": "A policy reference may be unresolved, malformed or inconsistent with recorded evidence.",
+      "categories": [
+        "ou",
+        "container"
+      ],
+      "requires": [
+        "objects",
+        "gpo_links"
+      ],
+      "source": "gpo_links",
+      "subject": "ou_id",
+      "group_by": [
+        "ou_id",
+        "gpo_dn"
+      ],
+      "operator": "reference_consistency",
+      "field": "reference_state",
+      "expected": "consistent",
+      "severity": "informational",
+      "confidence": "direct",
+      "false_positives": "Visibility, replication, naming differences and optional metadata can limit resolution.",
+      "impact": "This review cannot establish a vulnerability, policy enforcement or effective application.",
+      "remediation": "Verify the original reference, policy identifier and observation scope with the policy owner. Obtain missing evidence before drawing a conclusion.",
+      "reference": "controls.md#policy-link-integrity"
+    }
+  ]
+}

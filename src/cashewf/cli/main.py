@@ -2,11 +2,12 @@ import argparse
 import getpass
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from cashewf.auth.login import AuthenticationError, login
-from cashewf.application import discovery
-from cashewf.collection.ldap import CollectionError, collect, read_observations
+from cashewf.application import discovery, catalogue, quality
+from cashewf.collection.ldap import CollectionError, capture_decoding, collect, read_domain, read_observations, resolve_controller
 from cashewf.api.server import serve
 import json
 import sys
@@ -18,7 +19,7 @@ from cashewf.identities.membership import review
 from cashewf.identities import history
 from cashewf.diff.membership import compare
 from cashewf.diff.directory import compare_directory
-from cashewf import __version__
+from cashewf import __version__, limits
 from cashewf.diagnostics import doctor
 from cashewf.errors import ErrorCode, CashewfError
 from cashewf.logging import debug_event
@@ -44,7 +45,7 @@ def _trust_evidence(path):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('oversized trust evidence')
-    data = json.loads(raw)
+    data = workspace.decode_document(raw)
     if not isinstance(data, dict) or set(data) != {'domain_guid', 'trusts'}:
         raise ValueError('invalid trust evidence')
     workspace.validate_trusts(data['trusts'])
@@ -66,23 +67,113 @@ def _dashboard(args) -> int:
         if path.exists():
             with closing(workspace.connect(path)):
                 pass  # Check the destination before requesting credentials.
+        started = datetime.now(UTC).isoformat()
+        publishing = False
         try:
             evidence = _trust_evidence(args.trust_evidence) if args.trust_evidence else None
-            data = read_observations(
-                args.scan_dc or args.scan_domain, args.scan_domain, args.scan_user,
-                _password(), args.scan_dns, account_scan=True,
+            print('Signing in and reading the selected scope over LDAPS…', file=sys.stderr)
+            controller = args.scan_dc or (
+                resolve_controller(args.scan_domain) if args.scan_discover else args.scan_domain
             )
-        except ValueError:
-            print('CSH-INPUT-001: Check the domain, account, controller, object DNs and trust file.',
-                  file=sys.stderr)
-            return 2
-        if evidence:
-            if evidence['domain_guid'] != data['domain_guid']:
-                print('CSH-INPUT-001: Trust evidence belongs to a different domain. Scan discarded.', file=sys.stderr)
+            options = {}
+            if args.scan_permissions:
+                options['include_permissions'] = True
+            if args.scan_tls_name:
+                options['tls_name'] = args.scan_tls_name
+            with capture_decoding() as decoding:
+                if args.scan_inventory:
+                    data = read_domain(
+                        controller, args.scan_domain, args.scan_user, _password(),
+                        page_size=args.scan_page_size, **options,
+                    )
+                else:
+                    if args.scan_gpos:
+                        options['include_gpos'] = True
+                    data = read_observations(
+                        controller, args.scan_domain, args.scan_user, _password(), args.scan_dns,
+                        account_scan=True, **options,
+                    )
+            if evidence:
+                if evidence['domain_guid'] != data['domain_guid']:
+                    raise CollectionError('CSH-INPUT-001', 'Trust evidence belongs to a different domain.')
+                diagnostics = data.setdefault('diagnostics', dict(malformed=0, unavailable=0))
+                data['schema_version'] = 4
+                if diagnostics.get('trust_source') == 'directory':
+                    data['supplied_trusts'] = evidence['trusts']
+                else:
+                    diagnostics['trust_source'] = 'operator'
+                    data['trusts'] = evidence['trusts']
+            print('Saving observations and reviewing available evidence…', file=sys.stderr)
+            publishing = True
+            saved_run = discovery.save_scan(path, data, decoding=decoding)
+        except (AuthenticationError, CollectionError, KeyboardInterrupt, sqlite3.Error, OSError,
+                ValueError, RuntimeError) as exc:
+            if isinstance(exc, catalogue.CatalogueError):
+                print('CSH-CONFIG-001: No new observation saved. Reviews skipped. Check the installed catalogue.',
+                      file=sys.stderr)
+                return 1
+            if isinstance(exc, ValueError) and not publishing and not isinstance(exc, limits.LimitError):
+                print('CSH-INPUT-001: No observation saved. Reviews skipped. Check the domain, account, controller, object DNs and trust file.',
+                      file=sys.stderr)
                 return 2
-            data['trusts'] = evidence['trusts']
-        discovery.save_scan(path, data)
-        print(f"Saved {len(data['objects'])} observed objects. Coverage is partial.")
+            status = 'Save failed' if publishing else 'Collection failed'
+            limit = isinstance(exc, ValueError) and 'record limit' in str(exc)
+            if isinstance(exc, AuthenticationError):
+                status = workspace.failure_status(exc.result.code)
+            elif isinstance(exc, CollectionError):
+                status = workspace.failure_status(exc.code)
+            elif isinstance(exc, limits.LimitError):
+                status = str(exc)
+            elif limit:
+                status = 'Evidence limit exceeded'
+            elif isinstance(exc, KeyboardInterrupt):
+                status = 'Interrupted'
+            elif isinstance(exc, ValueError):
+                status = 'Observation validation failed'
+            elif publishing and isinstance(exc, RuntimeError):
+                status = 'Analysis failed'
+            failure = workspace.failure_context(status)
+            if publishing and status == 'Observation validation failed':
+                decision = quality.decide(data, 'ldaps_base')
+                affected = [key for key, row in decision['categories'].items()
+                            if row['state'] in ('malformed', 'missing') and
+                            (row['state'] == 'malformed' or key == 'objects')]
+                print('CSH-INPUT-001 · Check ' + (', '.join(affected) or 'identity, scope and provenance'),
+                      file=sys.stderr)
+            print(f"{failure['code']} · {failure['phase']} · {failure['category']} · {failure['affected']}. "
+                  f"No new observation saved. Reviews skipped. {failure['retry']}",
+                  file=sys.stderr)
+            try:
+                workspace.record_failure(path, started, args.scan_domain, args.scan_user, status)
+            except (OSError, sqlite3.Error):
+                print('Could not record this attempt. Check workspace permissions and free space.', file=sys.stderr)
+            if isinstance(exc, limits.LimitError):
+                raise
+            if publishing and limit:
+                print(f"{failure['code']}: Evidence limit exceeded. No new scan was saved.", file=sys.stderr)
+                return 2
+            if publishing and isinstance(exc, (ValueError, RuntimeError)):
+                print(f"{failure['code']}: {status}. No new scan was saved.", file=sys.stderr)
+                return 1
+            raise
+        print(f"Saved {len(data['objects'])} objects. {len(data['not_observed'])} requested objects "
+              "were not observed. Directory coverage is partial.", file=sys.stderr)
+        try:
+            revision = discovery.run_summary(path, saved_run)['dir_id']
+            summary = discovery.assessments(path, revision, limit=1)
+            print(f"Observation {revision} · {summary['decision']}", file=sys.stderr)
+            for module in summary['modules']:
+                outcome = module.get('reason') or (
+                    f"{module['review_count']} flagged for review · {module['unknown_count']} unknown")
+                print(f"{module['rule']['id']} · {module['status']} · {outcome}", file=sys.stderr)
+                if module['status'] == 'failed':
+                    print(f"{module['code']} · Observation saved. Check cashewf audit before retrying assessments.",
+                          file=sys.stderr)
+        except limits.LimitError as exc:
+            print(f'CSH-LIMIT-001: Observation saved. Review stopped at the {exc.resource} limit. Retry assessments after reducing the workload.', file=sys.stderr)
+        except (ValueError, RuntimeError, sqlite3.Error, OSError):
+            print('CSH-ANALYSIS-001: Observation saved. Configuration review unavailable. '
+                  'Check the catalogue and run cashewf audit.', file=sys.stderr)
     elif not path.exists():
         workspace.init(path)
 
@@ -107,7 +198,20 @@ def main(argv=None) -> int:
         parser.add_argument("--workspace", help="Override the managed SQLite database")
         parser.add_argument("-d", "--domain", dest="scan_domain", metavar="DOMAIN")
         parser.add_argument("-u", "--user", dest="scan_user", metavar="USER")
-        parser.add_argument("--dc", dest="scan_dc", metavar="HOST", help="LDAPS hostname (defaults to DOMAIN)")
+        parser.add_argument("--dc", dest="scan_dc", metavar="HOST",
+                            help="LDAPS hostname or IP address (defaults to DOMAIN)")
+        parser.add_argument("--discover", dest="scan_discover", action="store_true",
+                            help="Resolve a controller through the domain LDAP SRV record")
+        parser.add_argument("--all", dest="scan_inventory", action="store_true",
+                            help="Read a paged inventory of the whole selected domain")
+        parser.add_argument("--include-permissions", dest="scan_permissions", action="store_true",
+                            help="Read directory security descriptors as permission evidence")
+        parser.add_argument("--include-gpos", dest="scan_gpos", action="store_true",
+                            help="Read GPO metadata referenced by selected objects")
+        parser.add_argument("--tls-name", dest="scan_tls_name", metavar="NAME",
+                            help="Certificate name to verify when --dc is an IP address")
+        parser.add_argument("--page-size", dest="scan_page_size", type=int, default=500,
+                            help="LDAP page size for --all (100-2000)")
         parser.add_argument("--object-dn", dest="scan_dns", action="append", default=[], metavar="DN",
                             help="Additional authorized object, repeat up to 19 times")
         parser.add_argument("--trust-evidence", metavar="FILE", help="Attach supplied trust records to this scan")
@@ -120,11 +224,17 @@ def main(argv=None) -> int:
         auth = sub.add_parser("login")
         auth.add_argument("--dc", required=True)
         auth.add_argument("--username", required=True)
+        auth.add_argument("--tls-name")
         collector = sub.add_parser("collect")
         collector.add_argument("--dc", required=True)
         collector.add_argument("--domain", required=True)
         collector.add_argument("--username", required=True)
-        collector.add_argument("--object-dn", action="append", required=True)
+        collector.add_argument("--object-dn", action="append", default=[])
+        collector.add_argument("--all", dest="inventory", action="store_true")
+        collector.add_argument("--include-permissions", dest="permissions", action="store_true")
+        collector.add_argument("--include-gpos", dest="gpos", action="store_true")
+        collector.add_argument("--tls-name")
+        collector.add_argument("--page-size", type=int, default=500)
         imp = sub.add_parser("import")
         imp.add_argument("file")
         snap = sub.add_parser("snapshots")
@@ -186,6 +296,11 @@ def main(argv=None) -> int:
         directory.add_argument("before")
         directory.add_argument("after")
         sub.add_parser("audit")
+        sub.add_parser("quality").add_argument("revision")
+        assessments = sub.add_parser("assessments")
+        assessments.add_argument("revision")
+        assessments.add_argument("--offset", type=int, default=0)
+        assessments.add_argument("--limit", type=int, default=discovery.LIMIT)
         comparisons = sub.add_parser("comparisons")
         cs = comparisons.add_subparsers(dest="action", required=True)
         save = cs.add_parser("save")
@@ -198,21 +313,52 @@ def main(argv=None) -> int:
         args = parser.parse_args(argv)
         debug = args.debug
         if (any(value is not None for value in (args.scan_domain, args.scan_user, args.scan_dc,
-                                                args.trust_evidence)) or args.scan_dns):
+                                                args.scan_tls_name, args.trust_evidence))
+                or args.scan_dns or args.scan_discover or args.scan_inventory
+                or args.scan_permissions or args.scan_gpos):
             if args.command or not args.scan_domain or not args.scan_user:
                 raise CashewfError(ErrorCode.INPUT)
+        if args.scan_inventory and args.scan_dns:
+            raise CashewfError(ErrorCode.INPUT)
+        if args.scan_discover and args.scan_dc:
+            raise CashewfError(ErrorCode.INPUT)
+        if not 100 <= args.scan_page_size <= 2000:
+            raise CashewfError(ErrorCode.INPUT)
+        if args.scan_domain or args.command in ('collect', 'demo', 'import'):
+            catalogue.collection()
         if args.command not in ("login", "doctor") and args.workspace is None:
             args.workspace = workspace.managed_path()
         if args.command in (None, "serve"):
             return _dashboard(args)
         if args.command == "login":
-            result = login(args.dc, args.username, _password())
+            result = login(args.dc, args.username, _password(), tls_name=args.tls_name)
             print(json.dumps(asdict(result), sort_keys=True))
             return 0 if result.ok else (2 if result.code == "CSH-INPUT-001" else 1)
         if args.command == "collect":
+            if not 100 <= args.page_size <= 2000:
+                raise CashewfError(ErrorCode.INPUT)
+            if not args.inventory and not args.object_dn:
+                raise CashewfError(ErrorCode.INPUT)
+            if args.inventory and args.object_dn:
+                raise CashewfError(ErrorCode.INPUT)
             with closing(workspace.connect(args.workspace)):
                 pass
-            result = collect(args.workspace, args.dc, args.domain, args.username, _password(), args.object_dn)
+            if args.inventory:
+                with capture_decoding() as decoding:
+                    data = read_domain(args.dc, args.domain, args.username, _password(),
+                                       include_permissions=args.permissions,
+                                       page_size=args.page_size, tls_name=args.tls_name)
+                revision = workspace.store_revision(
+                    args.workspace, workspace.validate_live(data),
+                    data['domain_guid'], 'ldaps_base', decoding=decoding)
+                result = {'id': revision, 'objects': data['objects'],
+                          'not_observed': data['not_observed'], 'coverage': 'partial'}
+            else:
+                result = collect(
+                    args.workspace, args.dc, args.domain, args.username, _password(),
+                    args.object_dn, include_permissions=args.permissions,
+                    include_gpos=args.gpos, tls_name=args.tls_name,
+                )
             print(json.dumps(result, sort_keys=True))
             return 0
         if args.command != "doctor":
@@ -245,6 +391,11 @@ def main(argv=None) -> int:
                 print(json.dumps(discovery.evidence(args.workspace, args.revision, args.id), sort_keys=True))
             elif args.command == "export":
                 print(json.dumps(discovery.export_run(args.workspace, args.run), sort_keys=True))
+            elif args.command == "quality":
+                print(json.dumps(quality.read(args.workspace, args.revision), sort_keys=True))
+            elif args.command == "assessments":
+                print(json.dumps(discovery.assessments(
+                    args.workspace, args.revision, args.offset, args.limit), sort_keys=True))
             elif args.command == "audit":
                 result = audit(args.workspace)
                 print(json.dumps(result, sort_keys=True))
@@ -300,13 +451,19 @@ def main(argv=None) -> int:
         return 2 if exc.result.code == ErrorCode.INPUT.value else 1
     except CollectionError as exc:
         print(f"{exc.code}: {exc}", file=sys.stderr)
+        return 2 if exc.code == ErrorCode.INPUT.value else 1
+    except limits.LimitError as exc:
+        print(f'CSH-LIMIT-001: {exc}. Reduce the workload and retry.', file=sys.stderr)
+        return 1
+    except catalogue.CatalogueError:
+        print('CSH-CONFIG-001: Invalid catalogue. Check the installed package.', file=sys.stderr)
         return 1
     except CashewfError as exc:
         code, status, message = exc.code, 2, "Invalid input. Use --help."
     except ValueError:
         code, status, message = ErrorCode.INPUT, 2, "Invalid fixture or schema."
     except (OSError, sqlite3.Error):
-        code, status, message = ErrorCode.SQLITE, 1, "Workspace or file operation failed."
+        code, status, message = ErrorCode.SQLITE, 1, "Cannot open or update the workspace or input file. Check permissions, locks and free space."
     except Exception:
         code, status, message = ErrorCode.INTERNAL, 1, "Unexpected failure. Report the error code."
     print(f"{code.value}: {message}", file=sys.stderr)

@@ -37,6 +37,16 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           cashewf doctor --json
-          cashewf --workspace preview.sqlite3 demo
+          cashewf --workspace preview.sqlite3 demo > demo.json
+          revision=$(python -c "import json;print(json.load(open('demo.json'))['dir_id'])")
+          cashewf --workspace preview.sqlite3 quality "$revision"
+          cashewf --workspace preview.sqlite3 assessments "$revision" > controls.json
+          python -c "import json; assert json.load(open('controls.json'))['modules'][0]['review_count'] == 1"
           cashewf --workspace preview.sqlite3 audit
           python -c "from importlib.resources import files; ui = files('cashewf.api').joinpath('ui'); assert ui.joinpath('index.html').is_file(); assert ui.joinpath('assets/THIRD_PARTY_LICENSES.txt').is_file()"
+      - name: Save the tested dashboard wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: cashewf-wheel
+          path: dist/*.whl
+          if-no-files-found: error
